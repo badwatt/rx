@@ -1169,6 +1169,18 @@ fn run_undetected_hostname_aborts_before_pull() {
 }
 
 #[test]
+fn run_cleanup_reports_its_own_title() {
+    let log = Log::default();
+    assert!(run_ok(&default_config(), &ok_ui(&log)).is_ok());
+    assert!(log.contains("Nix Cleanup"));
+}
+
+#[test]
+fn run_cleanup_title_error_propagates() {
+    assert!(run_ok(&default_config(), &title_fails_on("Nix Cleanup")).is_err());
+}
+
+#[test]
 fn run_cleanup_prune_error_propagates() {
     let nix = MockNix {
         prune: Box::new(|_| Err(Error::CleanupFailed)),

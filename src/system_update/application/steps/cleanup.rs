@@ -6,6 +6,7 @@ use crate::system_update::ports::user_io::UserIo;
 
 /// Delete old generations (keeping `config.keep`) and free unreferenced paths.
 pub(crate) fn run(config: &Config, nix: &dyn Nix, ui: &dyn UserIo) -> Result<(), Error> {
+    ui.title("Nix Cleanup")?;
     run_elevated(
         nix,
         ui,
