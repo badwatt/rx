@@ -136,6 +136,7 @@
               pkg-config
               rust
               rust-analyzer
+              util-linux
             ];
           };
         }
