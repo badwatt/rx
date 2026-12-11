@@ -1,6 +1,6 @@
 # rx
 
-**rx** — CLI mínimo para actualizar NixOS desde tu repo de dotfiles: `git pull`, `nix flake update`, stage de los cambios, `nixos-rebuild switch`, limpieza de generaciones y diff de closures. Dependencia de Rust permitida: `rom` (EUPL-1.2), integrada para monitorizar el rebuild sin binario externo; pensado para un único usuario en su máquina.
+**rx** — CLI mínimo para actualizar NixOS desde tu repo de dotfiles: `git pull`, `nix flake update`, stage de los cambios, `nixos-rebuild switch`, limpieza de generaciones y diff de closures. Dependencias Rust permitidas: `rom` (EUPL-1.2), integrada para monitorizar el rebuild sin binario externo; `signal-hook` (MIT OR Apache-2.0), para capturar SIGINT y emular su acción por defecto después del monitor, sin `unsafe`. Pensado para un único usuario en su máquina.
 
 > ⚠️ **Usa las skills de Rust: obligatorio, sin excepciones.** Antes de escribir, revisar, refactorizar o portar código, carga las skills de Rust disponibles (descúbrelas si hace falta). Si hay varias, aplica la que corresponda; si dudas, todas. Código que contradiga una skill de Rust está mal aunque compile.
 
@@ -98,6 +98,7 @@ tests/integration.rs       binario real, sin efectos
 | `_` como catch-all en un `match` sobre un enum propio | Brazos exhaustivos: una variante nueva debe romper la compilación |
 | `println!`/`dbg!` en el código entregado | La salida del usuario va por `UserIo`/`ansi`; el diagnóstico por el único error de nivel superior (sin instrumentación `tracing` en rx) |
 | Dependencias injustificadas · inputs de flake que sobran | Cero deps salvo justificación fuerte; cada input justifica su mantenimiento |
+| Dependencias desactualizadas · pins exactos sin motivo | Usar siempre el release estable más nuevo compatible con el toolchain, semver, plataforma/features y cooldown de 7 días; verificar al añadir/actualizar (`cargo info`/`cargo search`), actualizar `Cargo.lock` y revisar el diff. Exact pins (`=...`) solo con justificación técnica documentada. |
 | `cargo install`, `nix profile install`, `nix-env -i`, paquetes del sistema | Toda herramienta se declara en `flake.nix` |
 | `--impure`, `builtins.getEnv`, rutas absolutas del host | El resultado depende solo del flake |
 | Optimizar «por si acaso» · afinar el benchmark para cumplir el requisito | Benchmark o perfil primero, y medición honesta |

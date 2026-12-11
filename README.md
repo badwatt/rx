@@ -20,7 +20,9 @@ anything destructive, and a `--dry-run` that prints every command it would run
 
 Built for one person and their laptop. Needs NixOS, `git`, `nix` and `sudo`.
 The embedded ROM library renders rebuild logs; no separate `rom` executable is
-needed. Pass `--rom=false` to disable the monitor.
+needed. `Ctrl-C` from the terminal foreground process group clears the live
+graph. A PID-only `SIGINT` to `rx` is not forwarded, and `SIGKILL` cannot be
+cleaned up. Pass `--rom=false` to disable the monitor.
 
 ## Install
 
