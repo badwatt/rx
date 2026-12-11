@@ -119,9 +119,9 @@ fn parse_long<'a>(
             config.set_update(true);
             return Ok(consumed);
         }
-        "--nom" => {
+        "--rom" => {
             let (value, consumed) = long_value(name, inline, args, i, writer)?;
-            config.nom = Some(parse_bool(value, name, writer)?);
+            config.rom = parse_bool(value, name, writer)?;
             return Ok(consumed);
         }
         "--color" => {

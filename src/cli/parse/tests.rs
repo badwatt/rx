@@ -623,44 +623,44 @@ fn parse_update_command_blank_returns_error() {
 }
 
 #[test]
-fn parse_nom_takes_a_boolean() {
+fn parse_rom_takes_a_boolean() {
     let mut buf = Vec::new();
     let off = Config {
-        nom: Some(false),
+        rom: false,
         ..default_config()
     };
     assert_eq!(
-        parse(&args(&["rx", "--nom=false"]), &mut buf),
+        parse(&args(&["rx", "--rom=false"]), &mut buf),
         Intent::Run(off.clone())
     );
     assert_eq!(
-        parse(&args(&["rx", "--nom", "false"]), &mut buf),
+        parse(&args(&["rx", "--rom", "false"]), &mut buf),
         Intent::Run(off)
     );
     let on = Config {
-        nom: Some(true),
+        rom: true,
         ..default_config()
     };
     assert_eq!(
-        parse(&args(&["rx", "--nom=true"]), &mut buf),
+        parse(&args(&["rx", "--rom=true"]), &mut buf),
         Intent::Run(on)
     );
 }
 
 #[test]
-fn parse_nom_rejects_other_values() {
+fn parse_rom_rejects_other_values() {
     let mut buf = Vec::new();
     assert_eq!(
-        parse(&args(&["rx", "--nom=maybe"]), &mut buf),
+        parse(&args(&["rx", "--rom=maybe"]), &mut buf),
         Intent::Invalid
     );
     assert!(String::from_utf8_lossy(&buf).contains("true or false"));
 }
 
 #[test]
-fn parse_nom_without_a_value_returns_error() {
+fn parse_rom_without_a_value_returns_error() {
     let mut buf = Vec::new();
-    assert_eq!(parse(&args(&["rx", "--nom"]), &mut buf), Intent::Invalid);
+    assert_eq!(parse(&args(&["rx", "--rom"]), &mut buf), Intent::Invalid);
     assert!(String::from_utf8_lossy(&buf).contains("requires an argument"));
 }
 

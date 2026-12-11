@@ -27,8 +27,8 @@ impl CommandRunner for ProcessRunner {
         run_cmd_in(dir, cmd)
     }
 
-    fn run_through(&self, cmd: &[String], consumer: &[String]) -> Result<i32, Error> {
-        run_through_cmd(cmd, consumer)
+    fn run_monitored(&self, cmd: &[String]) -> Result<i32, Error> {
+        run_monitored_cmd(cmd)
     }
 
     fn run_with_env(&self, cmd: &[String], var: &str, value: &str) -> Result<i32, Error> {
@@ -79,12 +79,9 @@ fn run_impl(cmd: &[String], dir: Option<&str>, env: Option<(&str, &str)>) -> Res
     Ok(exit_code(status))
 }
 
-/// Run `cmd` with its stderr piped through `consumer`'s stdin.
-///
-/// The command keeps stdin and stdout, so a prompt still works and ordinary
-/// output is untouched; the build log (stderr) is what the monitor renders.
-/// The returned status is the command's, not the monitor's.
-pub(crate) fn run_through_cmd(cmd: &[String], consumer: &[String]) -> Result<i32, Error> {
+/// Run `cmd` with stderr parsed by ROM while stdin/stdout remain inherited.
+/// The child's exit status, not ROM's, controls the workflow result.
+pub(crate) fn run_monitored_cmd(cmd: &[String]) -> Result<i32, Error> {
     let mut child = Command::new(program(cmd)?)
         .args(&cmd[1..])
         .stdin(Stdio::inherit())
@@ -96,30 +93,33 @@ pub(crate) fn run_through_cmd(cmd: &[String], consumer: &[String]) -> Result<i32
         .stderr
         .take()
         .expect("the child stderr is piped above");
-    let mut sink = match Command::new(program(consumer)?)
-        .args(&consumer[1..])
-        .stdin(Stdio::from(stderr))
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit())
-        .spawn()
-    {
-        Ok(sink) => sink,
-        Err(error) => {
-            // No reader would drain the log: stop the command instead of
-            // letting it fill a pipe nobody reads.
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(Error::Io(io::Error::new(
-                error.kind(),
-                format!("output monitor: {error}"),
-            )));
-        }
+    let mut stderr = io::BufReader::new(stderr);
+    let monitor_result = {
+        let output = io::stderr();
+        let mut output = output.lock();
+        rom::Monitor::new(rom::Config::default(), &mut output).process_stream(&mut stderr)
     };
-    let status = child
-        .wait()
-        .expect("a wait on a child we just spawned only fails on a broken kernel");
-    // Best effort: the monitor's own status is not the build's.
-    let _ = sink.wait();
+    let mut wait = || child.wait();
+    finish_monitored(
+        monitor_result.is_err(),
+        &mut stderr,
+        &mut io::stderr().lock(),
+        &mut wait,
+    )
+}
+
+fn finish_monitored(
+    monitor_failed: bool,
+    stderr: &mut dyn io::Read,
+    output: &mut dyn io::Write,
+    wait: &mut dyn FnMut() -> io::Result<std::process::ExitStatus>,
+) -> Result<i32, Error> {
+    if monitor_failed {
+        // ROM may stop parsing early on malformed input. Drain the pipe so the
+        // rebuild cannot block on a full stderr pipe while we wait for it.
+        io::copy(stderr, output).map_err(Error::Io)?;
+    }
+    let status = wait().map_err(Error::Io)?;
     Ok(exit_code(status))
 }
 
@@ -155,6 +155,25 @@ pub(crate) fn probe_cmd(cmd: &[String]) -> Result<i32, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::FailingWriter;
+
+    fn wait_error() -> io::Result<std::process::ExitStatus> {
+        Err(io::Error::other("wait"))
+    }
+
+    #[test]
+    fn finish_monitored_propagates_stderr_write_error() {
+        let mut input = io::Cursor::new(b"diagnostic");
+        let mut wait = wait_error;
+        assert!(finish_monitored(true, &mut input, &mut FailingWriter, &mut wait).is_err());
+    }
+
+    #[test]
+    fn finish_monitored_propagates_wait_error() {
+        let mut input = io::Cursor::new(b"");
+        let mut wait = wait_error;
+        assert!(finish_monitored(false, &mut input, &mut Vec::new(), &mut wait).is_err());
+    }
 
     #[test]
     fn run_cmd_true_returns_zero() {
@@ -205,47 +224,56 @@ mod tests {
     }
 
     #[test]
-    fn run_through_keeps_the_command_status() {
+    fn run_monitored_keeps_the_command_status() {
         assert_eq!(
-            run_through_cmd(&["true".into()], &["cat".into()]).expect("through cat"),
+            run_monitored_cmd(&["true".into()]).expect("monitor true"),
             0
         );
         assert_eq!(
-            run_through_cmd(&["false".into()], &["cat".into()]).expect("through cat"),
+            run_monitored_cmd(&["false".into()]).expect("monitor false"),
             1
         );
     }
 
     #[test]
-    fn run_through_empty_command_returns_error() {
-        assert!(run_through_cmd(&[], &["cat".into()]).is_err());
+    fn run_monitored_drains_stderr_after_invalid_rom_record() {
+        let cmd = vec![
+            String::from("sh"),
+            String::from("-c"),
+            String::from("printf '@nix invalid\\n' >&2"),
+        ];
+        assert_eq!(run_monitored_cmd(&cmd).expect("monitor invalid record"), 0);
+    }
+    #[test]
+    fn run_monitored_empty_command_returns_error() {
+        assert!(run_monitored_cmd(&[]).is_err());
     }
 
     #[test]
-    fn run_through_empty_consumer_returns_error() {
-        assert!(run_through_cmd(&["true".into()], &[]).is_err());
+    fn run_monitored_missing_command_returns_io_error() {
+        assert!(run_monitored_cmd(&["nonexistent_cmd_zxy".into()]).is_err());
     }
 
     #[test]
-    fn run_through_missing_command_returns_io_error() {
-        assert!(run_through_cmd(&["nonexistent_cmd_zxy".into()], &["cat".into()]).is_err());
-    }
-
-    #[test]
-    fn run_through_missing_consumer_returns_io_error() {
-        let error = run_through_cmd(&["true".into()], &["nonexistent_monitor_zxy".into()])
-            .expect_err("missing monitor");
-        assert!(error.to_string().contains("output monitor"));
-    }
-
-    #[test]
-    fn process_runner_run_through_returns_zero() {
+    fn process_runner_run_monitored_returns_zero() {
         assert_eq!(
             ProcessRunner
-                .run_through(&["true".into()], &["cat".into()])
-                .expect("through cat"),
+                .run_monitored(&["true".into()])
+                .expect("monitor true"),
             0
         );
+    }
+
+    #[test]
+    fn run_monitored_renders_internal_json_messages() {
+        let cmd = vec![
+            String::from("sh"),
+            String::from("-c"),
+            String::from(
+                "printf '%s\\n' '@nix {\"action\":\"msg\",\"level\":3,\"msg\":\"from child\"}' >&2",
+            ),
+        ];
+        assert_eq!(run_monitored_cmd(&cmd).expect("monitor message"), 0);
     }
 
     #[test]

@@ -45,7 +45,7 @@ impl Write for FlushFailingWriter {
 
 type RunFn = Box<dyn Fn(&[String]) -> Result<i32, Error>>;
 type RunInFn = Box<dyn Fn(&str, &[String]) -> Result<i32, Error>>;
-type RunThroughFn = Box<dyn Fn(&[String], &[String]) -> Result<i32, Error>>;
+type RunMonitoredFn = Box<dyn Fn(&[String]) -> Result<i32, Error>>;
 type RunEnvFn = Box<dyn Fn(&[String], &str, &str) -> Result<i32, Error>>;
 type CaptureFn = Box<dyn Fn(&[String]) -> Result<(i32, String), Error>>;
 type ProbeFn = Box<dyn Fn(&[String]) -> Result<i32, Error>>;
@@ -55,7 +55,7 @@ type ProbeFn = Box<dyn Fn(&[String]) -> Result<i32, Error>>;
 pub(crate) struct StubRunner {
     run: RunFn,
     run_in: RunInFn,
-    run_through: RunThroughFn,
+    run_monitored: RunMonitoredFn,
     run_env: RunEnvFn,
     capture: CaptureFn,
     probe: ProbeFn,
@@ -66,7 +66,7 @@ impl StubRunner {
         Self {
             run: Box::new(no_run),
             run_in: Box::new(no_run_in),
-            run_through: Box::new(no_run_through),
+            run_monitored: Box::new(no_run_monitored),
             run_env: Box::new(no_run_env),
             capture: Box::new(no_capture),
             probe: Box::new(no_probe),
@@ -89,11 +89,11 @@ impl StubRunner {
         self
     }
 
-    pub(crate) fn with_run_through(
+    pub(crate) fn with_run_monitored(
         mut self,
-        f: impl Fn(&[String], &[String]) -> Result<i32, Error> + 'static,
+        f: impl Fn(&[String]) -> Result<i32, Error> + 'static,
     ) -> Self {
-        self.run_through = Box::new(f);
+        self.run_monitored = Box::new(f);
         self
     }
 
@@ -129,8 +129,8 @@ impl CommandRunner for StubRunner {
     fn run_in(&self, dir: &str, cmd: &[String]) -> Result<i32, Error> {
         (self.run_in)(dir, cmd)
     }
-    fn run_through(&self, cmd: &[String], consumer: &[String]) -> Result<i32, Error> {
-        (self.run_through)(cmd, consumer)
+    fn run_monitored(&self, cmd: &[String]) -> Result<i32, Error> {
+        (self.run_monitored)(cmd)
     }
     fn run_with_env(&self, cmd: &[String], var: &str, value: &str) -> Result<i32, Error> {
         (self.run_env)(cmd, var, value)
@@ -163,7 +163,7 @@ fn no_run_in(_: &str, _: &[String]) -> Result<i32, Error> {
     clippy::unnecessary_wraps,
     reason = "stub must match the CommandRunner trait signature"
 )]
-fn no_run_through(_: &[String], _: &[String]) -> Result<i32, Error> {
+fn no_run_monitored(_: &[String]) -> Result<i32, Error> {
     Ok(0)
 }
 
@@ -205,8 +205,8 @@ mod tests {
         );
         assert_eq!(
             runner
-                .run_through(&[String::from("x")], &[String::from("nom")])
-                .expect("run through"),
+                .run_monitored(&[String::from("x")])
+                .expect("run monitored"),
             0
         );
         assert_eq!(

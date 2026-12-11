@@ -1,6 +1,6 @@
 # rx
 
-**rx** — CLI mínimo para actualizar NixOS desde tu repo de dotfiles: `git pull`, `nix flake update`, stage de los cambios, `nixos-rebuild switch`, limpieza de generaciones y diff de closures. Cero dependencias de Rust; pensado para un único usuario en su máquina.
+**rx** — CLI mínimo para actualizar NixOS desde tu repo de dotfiles: `git pull`, `nix flake update`, stage de los cambios, `nixos-rebuild switch`, limpieza de generaciones y diff de closures. Dependencia de Rust permitida: `rom` (EUPL-1.2), integrada para monitorizar el rebuild sin binario externo; pensado para un único usuario en su máquina.
 
 > ⚠️ **Usa las skills de Rust: obligatorio, sin excepciones.** Antes de escribir, revisar, refactorizar o portar código, carga las skills de Rust disponibles (descúbrelas si hace falta). Si hay varias, aplica la que corresponda; si dudas, todas. Código que contradiga una skill de Rust está mal aunque compile.
 
@@ -58,10 +58,10 @@ tests/integration.rs       binario real, sin efectos
 - **Un solo canal de salida**: todo lo del usuario va por `UserIo`; los errores de parseo y el único error de nivel superior van a **stderr**.
 - `COLOR=true|false` (o `--color=true|false`, que gana) fuerzan color/plano en ambos streams; sin ellos, `is_terminal()` decide por stream. `NO_COLOR` ya no se lee.
 - **Exit codes**: `2` args/config inválidos, `141` (128 + SIGPIPE) al cerrar stdout, `128 + N` si el hijo muere por señal, si no `1`.
-- **Error enum**: una variante por modo de fallo — `Io`, `GitPullFailed`, `GitStatusFailed`, `NotAGitRepo`, `FlakeUpdateFailed`, `RebuildFailed`, `NomMissing`, `PasswordFailed`, `HostnameUnknown`, `CleanupFailed`, `GitAddFailed`, `DiffFailed`, `InvalidArgs`, `InvalidConfig`.
+- **Error enum**: una variante por modo de fallo — `Io`, `GitPullFailed`, `GitStatusFailed`, `NotAGitRepo`, `FlakeUpdateFailed`, `RebuildFailed`, `PasswordFailed`, `HostnameUnknown`, `CleanupFailed`, `GitAddFailed`, `DiffFailed`, `InvalidArgs`, `InvalidConfig`.
 - **Sin shell**: todo comando externo por argv. El filtrado del diff se hace en Rust.
 - **Fail-fast**: cada paso comprueba el exit status; un fallo aborta antes del siguiente, así el cleanup nunca corre tras un rebuild fallido.
-- **Rebuild con nom**: si `nom` está instalado (probe `nom --version`) el log del rebuild (su stderr) va por él con argv, sin shell; stdin/stdout del hijo se heredan, así el prompt de sudo sigue funcionando y el exit que cuenta es el del rebuild. `--nom=true` lo exige (`NomMissing` si falta) y `--nom=false` lo desactiva.
+- **Rebuild con ROM**: la biblioteca `rom` parsea `internal-json` desde stderr de `nixos-rebuild`; stdin/stdout del hijo se heredan, así el prompt de sudo sigue funcionando y el exit que cuenta es el del rebuild. `--rom=false` desactiva el monitor; no se ejecuta un binario ROM externo.
 - **Rebuild probado por capacidad**: probe `nixos-rebuild --elevate=none list-generations`; exit 0 → `-ng` (`--elevate=sudo --no-reexec`), otro → clásico (`sudo … --fast`). Ambos evitan el re-exec.
 - **Config validada** (`Config::validate` → exit 2): repo vacío, hostname explícitamente vacío, `keep == 0`, `jobs`/`cores == 0`. Un hostname no detectado (`None`) es válido aquí; el workflow lo convierte en `HostnameUnknown` antes de cualquier efecto.
 - **Declinar / EOF**: declinar el prompt imprime `Aborted.` y sale 0; un stdin cerrado **nunca** es un sí. Declinar el staging aborta antes del rebuild.
@@ -87,7 +87,7 @@ tests/integration.rs       binario real, sin efectos
 | `String` donde basta `&str` · `Cow` sin necesidad | Préstamo por defecto; `Cow<'_, str>` solo si el ownership es condicional |
 | Struct con más de 5 parámetros o campos públicos por comodidad | Struct de config o builder, campos privados con accesores. Un record de datos (`Config`) o un fake de test sin invariantes no cuenta |
 | `.unwrap()` en cualquier sitio · `.expect()` en producción | `?`, `match` o fallback explícito. `.expect("motivo")` solo si el fallo es **imposible por construcción** (p. ej. `write!` a un `String`), y el motivo lo dice |
-| Tragarse un error (`let _ =`, `ok()`) · `panic!` para flujo esperado | `Result`; `Display`/`Error` a mano (el crate no tiene dependencias, no `thiserror`). `let _ =` solo en best-effort **documentado**: mensaje final cuando el workflow ya termina, eco de `--dry-run`, `JoinHandle` del keepalive |
+| Tragarse un error (`let _ =`, `ok()`) · `panic!` para flujo esperado | `Result`; `Display`/`Error` a mano para errores propios; no añadir `thiserror`. `let _ =` solo en best-effort **documentado**: mensaje final cuando el workflow ya termina, eco de `--dry-run`, `JoinHandle` del keepalive |
 | `pub` en un binario | `pub(crate)` |
 | Mensajes que filtran secretos | Qué falló y con qué input, sin datos sensibles |
 | Secretos, tokens o PII en el código o en los logs | Fuera de git y nunca en un log; rx no maneja secretos hoy |
@@ -96,7 +96,7 @@ tests/integration.rs       binario real, sin efectos
 | Valores hardcodeados (URLs, timeouts, colores) | Constantes, configuración o `Palette`; los textos de UI viven en el step que los imprime |
 | Nombre o versión a mano | `env!("CARGO_PKG_NAME")`, `env!("CARGO_PKG_VERSION")` |
 | `_` como catch-all en un `match` sobre un enum propio | Brazos exhaustivos: una variante nueva debe romper la compilación |
-| `println!`/`dbg!` en el código entregado | La salida del usuario va por `UserIo`/`ansi`; el diagnóstico por el único error de nivel superior (sin `tracing`: cero deps) |
+| `println!`/`dbg!` en el código entregado | La salida del usuario va por `UserIo`/`ansi`; el diagnóstico por el único error de nivel superior (sin instrumentación `tracing` en rx) |
 | Dependencias injustificadas · inputs de flake que sobran | Cero deps salvo justificación fuerte; cada input justifica su mantenimiento |
 | `cargo install`, `nix profile install`, `nix-env -i`, paquetes del sistema | Toda herramienta se declara en `flake.nix` |
 | `--impure`, `builtins.getEnv`, rutas absolutas del host | El resultado depende solo del flake |
@@ -108,7 +108,7 @@ tests/integration.rs       binario real, sin efectos
 
 - `String::from_utf8_lossy(&buf)`, `.is_ok()`/`.is_err()`/`.is_some()`, `.expect_err("contexto")`, `assert_ne!(x, "")` (clippy rechaza `assert!(!x.is_empty())`).
 - `impl Display`/`Error` manuales con `source()`: cero dependencias.
-- Preferir `&mut dyn Write` a `<W: Write>`: las monomorfizaciones dejan regiones sin cubrir.
+- Preferir `&mut dyn Write` a `<W: Write>`: las monomorphizaciones dejan regiones sin cubrir.
 - `[lints]` del crate: `unsafe_code = "forbid"` y `clippy::unwrap_used = "deny"`; el compilador hace cumplir dos reglas de la tabla, sin `#[allow]`.
 - rx es **síncrono y mono-hilo**: `async`, `spawn_blocking`, `Arc` compartido y `Send + Sync` no aplican.
 
@@ -119,12 +119,12 @@ tests/integration.rs       binario real, sin efectos
 - La versión de Rust sale de `rust-toolchain.toml` vía `rust-overlay` (`rust-bin.fromRustupToolchainFile`), para el shell **y** para el paquete; nixpkgs va por detrás de un release estable.
 - Salidas que deben seguir funcionando: `nix build`, `nix develop`, `nix flake check`, y los cross builds en `legacyPackages.<system>.cross.<target>`.
 - `checks.<system>.default` refleja el paquete, así `nix flake check` construye algo real (no re-declara fmt/clippy/test: eso lo corre el CI).
-- El paquete instala `rx.1` y las completions generadas por el propio binario, así no divergen del parser; `postFixup` lo envuelve con `nix-output-monitor` en el `PATH` (y el devShell lo incluye), así `--nom` funciona sin instalar nada. Los binarios de release y `cargo install` no van envueltos: ahí `nom` debe estar en el `PATH` o se usa `--nom=false`.
+- El paquete instala `rx.1` y las completions generadas por el propio binario, así no divergen del parser; `rom` va enlazada en el binario. `LICENSE` y `Cargo.toml` reflejan EUPL-1.2, la licencia de ROM.
 - Uso diario: `nix develop` (o `direnv` + `use flake`). Un comando suelto: `nix develop -c <cmd>`.
 - `flake.lock` se commitea. Actualizar es una decisión explícita (`nix flake update`) revisando el diff de inputs.
 - La versión de Rust la fija `rust-toolchain.toml` dentro del shell; ⛔ `rustup default` global.
 - El shell exporta `LLVM_COV`/`LLVM_PROFDATA` desde el componente `llvm-tools` del propio toolchain, así que casan siempre con `rustc` (un LLVM más viejo no puede leer el raw profile).
-- `.cargo/config.toml` fija un **cooldown de dependencias** (`[registry] global-min-publish-age = "7 days"`, Cargo 1.100): con cero deps es una guarda para el día que entre la primera.
+- `.cargo/config.toml` fija un **cooldown de dependencias** (`[registry] global-min-publish-age = "7 days"`, Cargo 1.100): conserva el cooldown de ROM y sus dependencias transitivas.
 
 ## 5. TDD y cobertura
 

@@ -7,20 +7,20 @@
 [![Release](https://img.shields.io/github/v/release/badwatt/rx?style=flat-square)](https://github.com/badwatt/rx/releases/latest)
 [![CI](https://github.com/badwatt/rx/actions/workflows/ci.yml/badge.svg)](https://github.com/badwatt/rx/actions/workflows/ci.yml)
 [![Coverage](https://img.shields.io/badge/coverage-100%25-3FB950?style=flat-square)](https://github.com/badwatt/rx/actions/workflows/ci.yml)
-[![Dependencies](https://img.shields.io/badge/dependencies-zero-58A6FF?style=flat-square)](Cargo.toml)
-[![License](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
+[![Dependency](https://img.shields.io/badge/dependency-ROM%20embedded-58A6FF?style=flat-square)](Cargo.toml)
+[![License](https://img.shields.io/badge/license-EUPL--1.2-blue?style=flat-square)](LICENSE)
 
 </div>
 
 `rx` runs the whole NixOS update cycle from your dotfiles repo: pull, flake
 update, stage, `nixos-rebuild switch`, prune old generations, and show the
-closure diff. It is a small single binary with **zero Rust dependencies**, a prompt before
+closure diff. It is a single binary with the ROM build monitor linked in, a prompt before
 anything destructive, and a `--dry-run` that prints every command it would run
 (the released builds are static).
 
-Built for one person and their laptop. Needs NixOS, `git`, `nix` and `sudo`. The
-rebuild goes through `nix-output-monitor` (`nom`) **when it is installed**: the
-flake package ships it, other installs can add it or use `--nom=false`.
+Built for one person and their laptop. Needs NixOS, `git`, `nix` and `sudo`.
+The embedded ROM library renders rebuild logs; no separate `rom` executable is
+needed. Pass `--rom=false` to disable the monitor.
 
 ## Install
 
@@ -59,8 +59,8 @@ As a flake input:
 }
 ```
 
-The flake also installs the man page (`man rx`), completions for bash, zsh and
-fish, and wraps the binary so `nix build`/`nix run` carry `nix-output-monitor`.
+The flake also installs the man page (`man rx`) and completions for bash, zsh
+and fish. ROM is linked into `rx`, including in release binaries.
 
 ## Usage
 
@@ -87,7 +87,7 @@ rx -u --update-command 'tack update'   # ...with another updater
 rx -d                # also show the closure diff at the end
 rx --only diff       # nothing but the closure diff
 rx --dry-run -y      # print every command, run none
-rx --nom=false       # rebuild without nix-output-monitor
+rx --rom=false       # rebuild without ROM
 ```
 
 | Flag            | Short | What it does                                      | Default       |
@@ -103,7 +103,7 @@ rx --nom=false       # rebuild without nix-output-monitor
 | `--yes`         | `-y`  | Assume yes for every prompt                       | `false`       |
 | `--only`        |       | Run only the listed steps                         | default steps |
 | `--dry-run`     |       | Print commands instead of executing them          | `false`       |
-| `--nom`         |       | Pipe the rebuild through `nix-output-monitor`     | when installed |
+| `--rom`         |       | Render rebuild logs with ROM        | `true`          |
 | `--color`       |       | ANSI colours, `true`/`false`                      | auto          |
 | `--completions` |       | Print a completion script (`bash`/`zsh`/`fish`)   | —             |
 | `--help`        | `-h`  | Print the help banner                             | —             |
@@ -124,7 +124,7 @@ over `--update`/`--diff`, so the summary always matches what runs.
 | **Pull** | `git -C <repo> pull --ff-only` | default |
 | **Flake** | `nix flake update --flake <repo>`, or `--update-command` | `--update` / `--only flake` |
 | **Stage** | `git -C <repo> status --porcelain`, then `git add .` after a prompt | default |
-| **Rebuild** | `nixos-rebuild switch --flake <repo>#<host>` (through `nom` when installed, unless `--nom=false`) | default |
+| **Rebuild** | `nixos-rebuild switch --log-format internal-json --flake <repo>#<host>` (ROM renders stderr) | default |
 | **Cleanup** | `nix-env --delete-generations +N`, then `nix store gc` | default |
 | **Diff** | `nix profile diff-closures` | `--diff` / `--only diff` |
 
@@ -242,8 +242,8 @@ src/cli/                 parser, defaults, hostname, completions, help
 tests/integration.rs     the real binary, side-effect free
 ```
 
-- **Zero dependencies.** Pure `std`: fast builds, no supply chain, manual
-  `Display`/`Error` impls.
+- **Embedded monitor.** `rom` is the sole direct dependency and is linked into
+  `rx`; it consumes Nix internal-JSON logs without a separate executable.
 - **Semantic ports.** The workflow depends on `Repo`, `Nix` and `UserIo`, never
   on `git`/`nix` details; `--dry-run` decorates one adapter-internal command
   seam instead of every port.
@@ -255,4 +255,4 @@ tests/integration.rs     the real binary, side-effect free
   the cleanup.
 - **No shell.** Every command runs via argv; the diff is filtered in Rust.
 
-MIT licensed — see [LICENSE](LICENSE).
+Licensed under EUPL-1.2 — see [LICENSE](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.md).

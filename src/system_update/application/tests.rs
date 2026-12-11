@@ -43,7 +43,7 @@ fn ok_update(_: &str, _: Option<&[String]>) -> Result<(), Error> {
     clippy::unnecessary_wraps,
     reason = "mock must match the port trait signature"
 )]
-fn ok_rebuild(_: &str, _: &str, _: BuildOptions, _: Option<bool>) -> Result<(), Error> {
+fn ok_rebuild(_: &str, _: &str, _: BuildOptions, _: bool) -> Result<(), Error> {
     Ok(())
 }
 
@@ -83,7 +83,7 @@ fn pull_errs(_: &str) -> Result<(), Error> {
     Err(Error::GitPullFailed)
 }
 
-fn rebuild_errs(_: &str, _: &str, _: BuildOptions, _: Option<bool>) -> Result<(), Error> {
+fn rebuild_errs(_: &str, _: &str, _: BuildOptions, _: bool) -> Result<(), Error> {
     Err(Error::RebuildFailed)
 }
 
@@ -129,7 +129,7 @@ impl Default for MockRepo {
     }
 }
 
-type RebuildFn = Box<dyn Fn(&str, &str, BuildOptions, Option<bool>) -> Result<(), Error>>;
+type RebuildFn = Box<dyn Fn(&str, &str, BuildOptions, bool) -> Result<(), Error>>;
 type PendingFn = Box<dyn Fn() -> Result<bool, Error>>;
 type RefreshFn = Box<dyn Fn() -> Result<(), Error>>;
 type PruneFn = Box<dyn Fn(u8) -> Result<(), Error>>;
@@ -155,9 +155,9 @@ impl Nix for MockNix {
         repo: &str,
         hostname: &str,
         options: BuildOptions,
-        nom: Option<bool>,
+        rom: bool,
     ) -> Result<(), Error> {
-        (self.rebuild)(repo, hostname, options, nom)
+        (self.rebuild)(repo, hostname, options, rom)
     }
     fn password_pending(&self) -> Result<bool, Error> {
         (self.password_pending)()
@@ -259,7 +259,7 @@ fn default_config() -> Config {
         keep: 1,
         yes: false,
         dry_run: false,
-        nom: None,
+        rom: true,
         jobs: None,
         cores: None,
         update_command: None,
@@ -644,22 +644,22 @@ fn run_yes_skips_blocked_permission() {
 }
 
 #[test]
-fn run_rebuild_pipes_through_nom_when_configured() {
-    let seen = Rc::new(std::cell::Cell::new(None));
+fn run_rebuild_pipes_through_rom_when_configured() {
+    let seen = Rc::new(std::cell::Cell::new(false));
     let recorder = Rc::clone(&seen);
     let config = Config {
-        nom: Some(true),
+        rom: true,
         ..default_config()
     };
     let nix = MockNix {
-        rebuild: Box::new(move |_, _, _, nom| {
-            recorder.set(nom);
+        rebuild: Box::new(move |_, _, _, rom| {
+            recorder.set(rom);
             Ok(())
         }),
         ..MockNix::default()
     };
     assert!(run(&config, &MockRepo::default(), &nix, &ok_ui(&Log::default())).is_ok());
-    assert_eq!(seen.get(), Some(true));
+    assert!(seen.get());
 }
 
 #[test]

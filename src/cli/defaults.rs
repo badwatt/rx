@@ -15,7 +15,7 @@ pub(crate) fn default_config() -> Config {
         keep: DEFAULT_KEEP,
         yes: false,
         dry_run: false,
-        nom: None,
+        rom: true,
         jobs: None,
         cores: None,
         update_command: None,

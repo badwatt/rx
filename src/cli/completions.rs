@@ -68,7 +68,7 @@ _rx() {
     local cur words
     cur="${COMP_WORDS[COMP_CWORD]}"
     words="--repo --hostname --keep --jobs --cores --update \
---update-command --diff --yes --only --dry-run --nom --color --completions \
+--update-command --diff --yes --only --dry-run --rom --color --completions \
 --help --version \
 -r -n -k -j -c -u -d -y -h -v"
 
@@ -85,7 +85,7 @@ _rx() {
             COMPREPLY=( $(compgen -W "bash zsh fish" -- "$cur") )
             return
             ;;
-        --nom|--color)
+        --rom|--color)
             COMPREPLY=( $(compgen -W "true false" -- "$cur") )
             return
             ;;
@@ -113,7 +113,7 @@ _rx() {
         '(-y --yes)'{-y,--yes}'[assume yes for all prompts]' \
         '--only[run only these steps]:steps:(pull flake stage rebuild cleanup diff)' \
         '--dry-run[print commands without executing them]' \
-        '--nom=[pipe the rebuild through nix-output-monitor]:bool:(true false)' \
+        '--rom=[render rebuild logs with the embedded ROM monitor]:bool:(true false)' \
         '--color=[color output]:bool:(true false)' \
         '--completions[print shell completions]:shell:(bash zsh fish)' \
         '(-h --help)'{-h,--help}'[print help]' \
@@ -136,7 +136,7 @@ complete -c rx -s d -l diff -d 'show the closure diff'
 complete -c rx -s y -l yes -d 'assume yes for all prompts'
 complete -c rx -l only -d 'run only these steps' -r -f -a "pull flake stage rebuild cleanup diff"
 complete -c rx -l dry-run -d 'print commands without executing them'
-complete -c rx -l nom -d 'pipe the rebuild through nix-output-monitor' -r -f -a "true false"
+complete -c rx -l rom -d 'render rebuild logs with the embedded ROM monitor' -r -f -a "true false"
 complete -c rx -l color -d 'color output' -r -f -a "true false"
 complete -c rx -l completions -d 'print shell completions' -r -f -a "bash zsh fish"
 complete -c rx -s h -l help -d 'print help'
