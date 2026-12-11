@@ -14,7 +14,12 @@
   };
 
   outputs =
-    { self, nixpkgs, rust-overlay, ... }:
+    {
+      self,
+      nixpkgs,
+      rust-overlay,
+      ...
+    }:
     let
       lib = nixpkgs.lib;
 
@@ -48,6 +53,9 @@
           inherit version;
           src = ./.;
           cargoLock.lockFile = ./Cargo.lock;
+          # PTY integration tests emit terminal control sequences into Nix's JSON build log.
+          doCheck = false;
+          nativeBuildInputs = lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.util-linux ];
           postInstall = ''
             # The version lives in Cargo.toml: render it into the man page.
             install -d "$out/share/man/man1"
@@ -76,7 +84,12 @@
         let
           pkgs = pkgsFor system;
           rust = rustFor pkgs;
-          rx = mkRx pkgs (pkgs.makeRustPlatform { cargo = rust; rustc = rust; });
+          rx = mkRx pkgs (
+            pkgs.makeRustPlatform {
+              cargo = rust;
+              rustc = rust;
+            }
+          );
         in
         {
           # e.g. nix build .#rx  (or plain: nix build)
@@ -94,21 +107,18 @@
       # Cross builds live under legacyPackages so `packages` stays purely
       # derivations and `nix flake show` stays quiet.
       # e.g. nix build .#cross.x86_64-linux-musl.default --impure
-      legacyPackages = forAllSystems (
-        system:
-        {
-          cross = lib.genAttrs (lib.filter (target: target != system) allSystems) (target: {
-            default =
-              let
-                crossPkgs = import nixpkgs {
-                  inherit system;
-                  crossSystem = target;
-                };
-              in
-              mkRx crossPkgs crossPkgs.rustPlatform;
-          });
-        }
-      );
+      legacyPackages = forAllSystems (system: {
+        cross = lib.genAttrs (lib.filter (target: target != system) allSystems) (target: {
+          default =
+            let
+              crossPkgs = import nixpkgs {
+                inherit system;
+                crossSystem = target;
+              };
+            in
+            mkRx crossPkgs crossPkgs.rustPlatform;
+        });
+      });
 
       devShells = forAllSystems (
         system:

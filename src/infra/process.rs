@@ -98,7 +98,7 @@ pub(crate) fn run_monitored_cmd(cmd: &[String]) -> Result<i32, Error> {
     let output = io::stderr();
     let mut output = output.lock();
     if rom::terminal::is_live() {
-        let chunks = read_chunks(stderr);
+        let chunks = read_chunks(Box::new(stderr));
         let _ = run_live_monitor(&chunks, &mut output);
         let mut wait = || child.wait();
         return wait_exit_code(&mut wait);
@@ -111,13 +111,13 @@ pub(crate) fn run_monitored_cmd(cmd: &[String]) -> Result<i32, Error> {
     finish_monitored(monitor_failed, &mut stderr, &mut output, &mut wait)
 }
 
-fn read_chunks<R: Read + Send + 'static>(input: R) -> Receiver<io::Result<Vec<u8>>> {
+fn read_chunks(mut input: Box<dyn Read + Send>) -> Receiver<io::Result<Vec<u8>>> {
     let (sender, receiver) = mpsc::channel();
-    std::thread::spawn(move || forward_chunks(input, &sender));
+    std::thread::spawn(move || forward_chunks(input.as_mut(), &sender));
     receiver
 }
 
-fn forward_chunks<R: Read>(mut input: R, sender: &mpsc::Sender<io::Result<Vec<u8>>>) {
+fn forward_chunks(input: &mut dyn Read, sender: &mpsc::Sender<io::Result<Vec<u8>>>) {
     let mut buffer = [0; 8192];
     loop {
         match input.read(&mut buffer) {
@@ -141,7 +141,7 @@ fn send_output(sender: &mpsc::Sender<Vec<u8>>, bytes: &[u8]) -> bool {
 }
 
 #[cfg(test)]
-fn read_output(mut input: impl Read, sender: &mpsc::Sender<Vec<u8>>) {
+fn read_output(input: &mut dyn Read, sender: &mpsc::Sender<Vec<u8>>) {
     let mut buffer = [0; 1024];
     loop {
         match input.read(&mut buffer) {
@@ -471,7 +471,7 @@ mod tests {
             }
         };
         let script = if mode == "active" {
-            format!("{script}; sleep 1; printf 'child-done\\n' >&2")
+            format!("{script}; sleep 2; printf 'child-done\\n' >&2")
         } else {
             String::from(script)
         };
@@ -513,7 +513,10 @@ mod tests {
         let mut child_stdin = child.stdin.take().expect("script stdin");
         let child_stdout = child.stdout.take().expect("script stdout");
         let (sender, receiver) = mpsc::channel();
-        let reader = std::thread::spawn(move || read_output(child_stdout, &sender));
+        let reader = std::thread::spawn(move || {
+            let mut child_stdout = child_stdout;
+            read_output(&mut child_stdout, &sender);
+        });
         let mut transcript = Vec::new();
         while !transcript
             .windows(b"partial prompt> ".len())
@@ -569,7 +572,7 @@ mod tests {
     fn run_live_monitor_failure(mode: &str) {
         if mode == "io-read" {
             assert!(run_live_monitor(
-                &read_chunks(FailingReader),
+                &read_chunks(Box::new(FailingReader)),
                 &mut Vec::new()
             ));
             return;
@@ -611,13 +614,19 @@ mod tests {
     fn forward_chunks_stops_when_the_receiver_is_gone() {
         let (sender, receiver) = mpsc::channel();
         drop(receiver);
-        forward_chunks(io::Cursor::new(b"chunk"), &sender);
+        forward_chunks(&mut io::Cursor::new(b"chunk"), &sender);
+    }
+
+    #[test]
+    fn read_chunks_forwards_reader_errors() {
+        let receiver = read_chunks(Box::new(FailingReader));
+        assert!(receiver.recv().expect("reader error message").is_err());
     }
 
     #[test]
     fn read_output_stops_at_eof() {
         let (sender, receiver) = mpsc::channel();
-        read_output(io::Cursor::new(b""), &sender);
+        read_output(&mut io::Cursor::new(b""), &sender);
         assert!(receiver.try_recv().is_err());
     }
 
@@ -661,6 +670,36 @@ mod tests {
         write_rom_output(vec![output], &mut writer, &rom::RenderConfig::default())
             .expect("write ROM output");
         assert_eq!(String::from_utf8_lossy(&writer).trim(), "from build");
+    }
+
+    #[test]
+    fn write_rom_output_propagates_passthrough_write_error() {
+        let output = rom::Output::Passthrough(b"prompt".to_vec());
+        assert!(
+            write_rom_output(
+                vec![output],
+                &mut FailingWriter,
+                &rom::RenderConfig::default()
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn write_rom_output_propagates_log_write_error() {
+        let output = rom::Output::Log(rom::LogLine {
+            prefix: String::new(),
+            styled: String::from("from build"),
+            plain: String::from("from build"),
+        });
+        assert!(
+            write_rom_output(
+                vec![output],
+                &mut FailingWriter,
+                &rom::RenderConfig::default()
+            )
+            .is_err()
+        );
     }
 
     #[test]
