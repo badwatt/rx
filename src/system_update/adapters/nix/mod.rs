@@ -141,6 +141,12 @@ impl Nix for NixCli<'_> {
     }
 
     fn diff_closures(&self) -> Result<String, Error> {
+        if self.runner.is_dry_run() {
+            // The diff runs in-process, so there is no argv to echo.
+            return Ok(format!(
+                "$ dix diff (two newest generations in {PROFILES_DIR})"
+            ));
+        }
         diff::closure_diff(&self.profiles)
     }
 }
