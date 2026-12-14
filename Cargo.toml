@@ -1,6 +1,6 @@
 [package]
 name = "rx"
-version = "26.11.7"
+version = "26.12.0"
 edition = "2024"
 description = "A minimal CLI to pull, stage, rebuild and clean up your NixOS system"
 license = "EUPL-1.2"
