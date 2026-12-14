@@ -11,8 +11,6 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  # Serialize subprocess-heavy tests within hosted-runner process limits.
-  RUST_TEST_THREADS: 1
 
 jobs:
   fmt:
@@ -38,7 +36,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.100
-      - run: cargo test --all-targets
+      - run: cargo test --all-targets -- --test-threads=1
 
   docs:
     runs-on: ubuntu-latest
@@ -62,6 +60,7 @@ jobs:
           --fail-under-lines 100
           --fail-under-functions 100
           --fail-under-regions 100
+          -- --test-threads=1
 
   # Catch packaging breakage the cargo jobs cannot see (flake src filtering,
   # buildRustPackage, etc.).
