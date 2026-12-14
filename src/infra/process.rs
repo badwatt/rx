@@ -1188,11 +1188,13 @@ mod tests {
             .windows(b"partial prompt> ".len())
             .any(|window| window == b"partial prompt> ")
         {
-            transcript.extend(
-                receiver
-                    .recv_timeout(Duration::from_secs(5))
-                    .expect("partial stderr visible while child waits for stdin"),
-            );
+            match receiver.recv_timeout(Duration::from_secs(5)) {
+                Ok(chunk) => transcript.extend(chunk),
+                Err(error) => panic!(
+                    "partial stderr visible while child waits for stdin: {error}: {}",
+                    String::from_utf8_lossy(&transcript)
+                ),
+            }
         }
         assert!(matches!(
             receiver.recv_timeout(Duration::from_millis(250)),
