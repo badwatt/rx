@@ -103,17 +103,6 @@ pub(super) fn cmd_collect_garbage() -> Vec<String> {
     vec!["sudo".into(), "nix".into(), "store".into(), "gc".into()]
 }
 
-/// `nix profile diff-closures --profile /nix/var/nix/profiles/system`
-pub(super) fn cmd_diff_closures() -> Vec<String> {
-    vec![
-        "nix".into(),
-        "profile".into(),
-        "diff-closures".into(),
-        "--profile".into(),
-        "/nix/var/nix/profiles/system".into(),
-    ]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -246,20 +235,6 @@ mod tests {
     #[test]
     fn cmd_collect_garbage_argv() {
         assert_eq!(cmd_collect_garbage(), vec!["sudo", "nix", "store", "gc"]);
-    }
-
-    #[test]
-    fn cmd_diff_closures_argv() {
-        assert_eq!(
-            cmd_diff_closures(),
-            vec![
-                "nix",
-                "profile",
-                "diff-closures",
-                "--profile",
-                "/nix/var/nix/profiles/system"
-            ]
-        );
     }
 
     #[test]
@@ -544,29 +519,21 @@ mod tests {
     }
 
     #[test]
-    fn diff_closures_returns_output() {
-        let runner = StubRunner::new().with_capture(|_| Ok((0, String::from("Version 1 -> 2\n"))));
+    fn diff_closures_previews_the_in_process_diff_on_a_dry_run() {
+        let runner = StubRunner::new();
+        let dry = crate::infra::dry_run::DryRunRunner::new(&runner);
         assert_eq!(
-            NixCli::new(&runner).diff_closures().expect("diff"),
-            "Version 1 -> 2\n"
+            NixCli::new(&dry).diff_closures().expect("dry-run preview"),
+            "$ dix diff (two newest generations in /nix/var/nix/profiles)"
         );
     }
 
     #[test]
-    fn diff_closures_errs_on_nonzero() {
-        let runner = StubRunner::new().with_capture(|_| Ok((1, String::from("junk"))));
-        let err = NixCli::new(&runner)
+    fn diff_closures_propagates_a_missing_profiles_directory() {
+        let runner = StubRunner::new();
+        let err = NixCli::with_profiles(&runner, std::path::PathBuf::from("/nonexistent"))
             .diff_closures()
-            .expect_err("diff failure");
-        assert_eq!(err.to_string(), "Failed to compute closure diff");
-    }
-
-    #[test]
-    fn diff_closures_propagates_capture_error() {
-        let runner = StubRunner::new().with_capture(|_| Err(Error::Io(std::io::Error::other("x"))));
-        let err = NixCli::new(&runner)
-            .diff_closures()
-            .expect_err("capture error");
+            .expect_err("missing profiles directory");
         assert!(err.to_string().contains("IO error"));
     }
 }

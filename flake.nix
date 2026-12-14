@@ -53,9 +53,16 @@
           inherit version;
           src = ./.;
           cargoLock.lockFile = ./Cargo.lock;
+          # Inside a Nix build the bundled SQLite is not found at link time, so
+          # use the SQLite nixpkgs provides; the released binaries are built by
+          # the workflow, where `bundled` links it statically.
+          LIBSQLITE3_SYS_USE_PKG_CONFIG = "1";
           # PTY integration tests emit terminal control sequences into Nix's JSON build log.
           doCheck = false;
-          nativeBuildInputs = lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.util-linux ];
+          nativeBuildInputs =
+            lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.util-linux ]
+            ++ [ pkgs.pkg-config ];
+          buildInputs = [ pkgs.sqlite ];
           postInstall = ''
             # The version lives in Cargo.toml: render it into the man page.
             install -d "$out/share/man/man1"
@@ -71,7 +78,7 @@
           '';
           meta = {
             description = "A minimal CLI to pull, stage, rebuild and clean up your NixOS system";
-            license = pkgs.lib.licenses.eupl12;
+            license = pkgs.lib.licenses.gpl3Only;
             mainProgram = "rx";
             platforms = pkgs.lib.platforms.unix;
             homepage = "https://github.com/badwatt/rx";

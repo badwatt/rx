@@ -100,8 +100,21 @@ jobs:
         if: matrix.tool == 'cargo'
         run: rustup target add "${{ matrix.target }}"
 
+      # SQLite is compiled into the binary, so the musl build needs a musl C
+      # compiler. `cross` brings its own; the plain cargo job does not.
+      - name: Install musl tools
+        if: matrix.tool == 'cargo' && contains(matrix.target, 'musl')
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+
       - uses: taiki-e/install-action@cross
         if: matrix.tool == 'cross'
+
+      # The closure diff reads the local store database, so the suite needs a
+      # store even when it only diffs a path against itself.
+      - uses: cachix/install-nix-action@v31
+        if: matrix.test
 
       # Gate the released binaries on a green suite: never ship what CI would
       # reject. One job is enough, the sources are the same.

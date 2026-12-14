@@ -52,6 +52,11 @@ impl Palette {
         Self::from(color_env(std::env::var("COLOR").ok().as_deref()), is_tty)
     }
 
+    /// Whether this palette styles its output.
+    pub(crate) fn is_color(self) -> bool {
+        self == Self::COLOR
+    }
+
     /// Pure decision: `Some(true)` forces colour, `Some(false)` plain, and
     /// `None` follows the stream's TTY.
     pub(crate) fn from(color: Option<bool>, is_tty: bool) -> Self {

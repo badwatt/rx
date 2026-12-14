@@ -17,4 +17,11 @@ pub(crate) trait CommandRunner {
     fn capture(&self, cmd: &[String]) -> Result<(i32, String), Error>;
     /// Run a command with stdout/stderr discarded, returning its exit code.
     fn probe(&self, cmd: &[String]) -> Result<i32, Error>;
+    /// Whether commands are being previewed instead of executed.
+    ///
+    /// Steps that do their work in-process (the closure diff) cannot be
+    /// previewed by echoing an argv, so they ask this instead of running.
+    fn is_dry_run(&self) -> bool {
+        false
+    }
 }

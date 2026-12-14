@@ -50,6 +50,10 @@ impl CommandRunner for DryRunRunner<'_> {
     fn probe(&self, cmd: &[String]) -> Result<i32, Error> {
         self.probe_runner.probe(cmd)
     }
+
+    fn is_dry_run(&self) -> bool {
+        true
+    }
 }
 
 /// Print the command a real run would execute in `dir`, best-effort.

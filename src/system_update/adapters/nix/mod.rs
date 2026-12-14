@@ -1,5 +1,6 @@
 use crate::domain::config::BuildOptions;
 use crate::domain::error::Error;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::infra::command::CommandRunner;
@@ -7,12 +8,16 @@ use crate::infra::exit::ensure_success;
 use crate::infra::process::ProcessRunner;
 
 mod argv;
+mod diff;
 
 use self::argv::{
-    cmd_collect_garbage, cmd_diff_closures, cmd_prune, cmd_rebuild, cmd_update, rebuild_probe,
-    sudo_keep_alive, sudo_probe, sudo_validate,
+    cmd_collect_garbage, cmd_prune, cmd_rebuild, cmd_update, rebuild_probe, sudo_keep_alive,
+    sudo_probe, sudo_validate,
 };
 use crate::system_update::ports::nix::Nix;
+
+/// Directory holding the NixOS system generations the diff compares.
+const PROFILES_DIR: &str = "/nix/var/nix/profiles";
 
 /// How often the background thread renews the cached sudo credentials.
 const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(60);
@@ -55,11 +60,21 @@ enum RebuildFlavor {
 /// [`Nix`] adapter backed by the `nix` / `nixos-rebuild` CLIs.
 pub(crate) struct NixCli<'a> {
     runner: &'a dyn CommandRunner,
+    profiles: PathBuf,
 }
 
 impl<'a> NixCli<'a> {
     pub(crate) fn new(runner: &'a dyn CommandRunner) -> Self {
-        Self { runner }
+        Self {
+            runner,
+            profiles: PathBuf::from(PROFILES_DIR),
+        }
+    }
+
+    /// Diff the `system-<n>-link` generations found in `profiles`.
+    #[cfg(test)]
+    fn with_profiles(runner: &'a dyn CommandRunner, profiles: PathBuf) -> Self {
+        Self { runner, profiles }
     }
 
     /// Probe the installed `nixos-rebuild`: exit code 0 means the `-ng`
@@ -126,8 +141,12 @@ impl Nix for NixCli<'_> {
     }
 
     fn diff_closures(&self) -> Result<String, Error> {
-        let (status, output) = self.runner.capture(&cmd_diff_closures())?;
-        ensure_success(status, Error::DiffFailed)?;
-        Ok(output)
+        if self.runner.is_dry_run() {
+            // The diff runs in-process, so there is no argv to echo.
+            return Ok(format!(
+                "$ dix diff (two newest generations in {PROFILES_DIR})"
+            ));
+        }
+        diff::closure_diff(&self.profiles)
     }
 }
