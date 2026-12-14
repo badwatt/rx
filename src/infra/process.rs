@@ -34,10 +34,8 @@ fn live_terminal_settings(
 
 #[cfg(test)]
 fn test_live_terminal_settings() -> LiveTerminalSettings {
-    LiveTerminalSettings {
-        ansi: true,
-        retire: false,
-    }
+    // ROM needs real terminal geometry to render live frames.
+    live_terminal_settings(rom::terminal::is_live(), false, false)
 }
 
 /// Return the program name, or an error when `cmd` is empty.
@@ -944,7 +942,10 @@ mod tests {
                 assert!(transcript.find("partial prompt>") < transcript.find("child-done"));
             } else if mode == "active" || mode == "continuous" {
                 let done = transcript.find("child-done").expect("child completion");
-                assert!(transcript[..done].contains("\u{f04b}\u{a0}1"));
+                assert!(
+                    transcript[..done].contains("\u{f04b}\u{a0}1"),
+                    "{mode}: {transcript:?}"
+                );
             }
         }
         let failed = run_rom_failed_case(&executable);
@@ -1059,7 +1060,7 @@ mod tests {
         rows: &str,
     ) -> String {
         let command = format!(
-            "stty cols {cols} rows {rows}; TERM=xterm-256color RX_ROM_PTY_CHILD={mode} {} --exact infra::process::tests::run_monitored_renders_rom_dashboard_on_a_tty --nocapture",
+            "stty cols {cols} rows {rows}; TERM=xterm-256color NERD_FONTS=1 RX_ROM_PTY_CHILD={mode} {} --exact infra::process::tests::run_monitored_renders_rom_dashboard_on_a_tty --nocapture",
             shell_quote(&executable.display().to_string())
         );
         let output = Command::new("script")
@@ -1078,7 +1079,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     fn run_rom_failed_case(executable: &std::path::Path) -> String {
         let command = format!(
-            "stty cols 100 rows 30; TERM=xterm-256color RX_ROM_PTY_CHILD=failed {} --exact infra::process::tests::run_monitored_renders_rom_dashboard_on_a_tty --nocapture",
+            "stty cols 100 rows 30; TERM=xterm-256color NERD_FONTS=1 RX_ROM_PTY_CHILD=failed {} --exact infra::process::tests::run_monitored_renders_rom_dashboard_on_a_tty --nocapture",
             shell_quote(&executable.display().to_string())
         );
         let mut child = Command::new("script")
@@ -1119,7 +1120,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     fn run_rom_interrupt_case(executable: &std::path::Path) {
         let command = format!(
-            "stty cols 100 rows 30; TERM=xterm-256color RX_ROM_PTY_CHILD=interrupt {} --exact infra::process::tests::run_monitored_renders_rom_dashboard_on_a_tty --nocapture",
+            "stty cols 100 rows 30; TERM=xterm-256color NERD_FONTS=1 RX_ROM_PTY_CHILD=interrupt {} --exact infra::process::tests::run_monitored_renders_rom_dashboard_on_a_tty --nocapture",
             shell_quote(&executable.display().to_string())
         );
         let mut child = Command::new("script")
@@ -1166,7 +1167,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     fn run_rom_interactive_case(executable: &std::path::Path) {
         let command = format!(
-            "stty cols 100 rows 30; TERM=xterm-256color RX_ROM_PTY_CHILD=stdin {} --exact infra::process::tests::run_monitored_renders_rom_dashboard_on_a_tty --nocapture",
+            "stty cols 100 rows 30; TERM=xterm-256color NERD_FONTS=1 RX_ROM_PTY_CHILD=stdin {} --exact infra::process::tests::run_monitored_renders_rom_dashboard_on_a_tty --nocapture",
             shell_quote(&executable.display().to_string())
         );
         let mut child = Command::new("script")
@@ -1260,14 +1261,17 @@ mod tests {
         }
         let input: &[u8] = match mode {
             "io-parse-retire" | "io-parse-write" => b"@nix invalid\n",
-            "io-render" => b"@nix {\"action\":\"msg\",\"level\":3,\"msg\":\"from child\"}\n",
+            "io-render" | "io-tick-render" => {
+                b"@nix {\"action\":\"msg\",\"level\":3,\"msg\":\"from child\"}\n"
+            }
             "io-initial" => b"first chunk",
             "io-finish-retire" | "io-finish-record" => b"@nix {\"action\":",
             _ => b"",
         };
         let fail_on = match mode {
             "io-initial" => 1,
-            "io-parse-retire" | "io-render" | "io-finish-retire" | "io-final-render" => 2,
+            "io-parse-retire" | "io-render" | "io-tick-render" | "io-finish-retire"
+            | "io-final-render" => 2,
             "io-parse-write" | "io-finish" => 3,
             _ => 0,
         };
@@ -1283,9 +1287,17 @@ mod tests {
         drop(sender);
         let mut writer = FailingAfter { writes: 0, fail_on };
         let mut renderer = test_renderer(&mut writer);
+        if mode == "io-tick-render" {
+            renderer.last_frame = Instant::now()
+                .checked_sub(Duration::from_secs(2))
+                .expect("monotonic clock has exceeded two seconds");
+        }
         let mut poll_child = poll_success_status;
         let result = run_live_monitor(&receiver, &mut renderer, &mut poll_child);
-        if matches!(mode, "io-initial" | "io-parse-retire" | "io-parse-write") {
+        if matches!(
+            mode,
+            "io-initial" | "io-parse-retire" | "io-parse-write" | "io-tick-render"
+        ) {
             assert!(result.is_err(), "{mode}: monitor error was not propagated");
         } else {
             let result = result.expect("monitor with completed child");
@@ -1320,23 +1332,11 @@ mod tests {
         assert!(!send_output(&sender, b"chunk"));
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn live_monitor_propagates_a_tick_render_error() {
-        let (sender, receiver) = mpsc::channel();
-        let mut output = FailingAfter {
-            writes: 0,
-            fail_on: 2,
-        };
-        let mut renderer =
-            LiveRenderer::new(&mut output, test_live_terminal_settings(), None, None)
-                .expect("initialize renderer");
-        renderer.dirty = true;
-        renderer.last_frame = Instant::now()
-            .checked_sub(Duration::from_secs(2))
-            .expect("monotonic clock has exceeded two seconds");
-        let mut poll_child = || Ok(None);
-        assert!(run_live_monitor_with_renderer(&receiver, &mut renderer, &mut poll_child).is_err());
-        drop(sender);
+        let executable = std::env::current_exe().expect("test executable");
+        run_rom_pty_case(&executable, "io-tick-render", "100", "30");
     }
 
     #[test]

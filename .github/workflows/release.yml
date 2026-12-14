@@ -115,7 +115,7 @@ jobs:
 
       - name: Test
         if: matrix.test
-        run: cargo test --all-targets --locked -- --test-threads=1
+        run: cargo test --all-targets --locked
 
       - name: Build
         run: >-
