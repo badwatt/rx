@@ -1,18 +1,44 @@
-use std::io::{self, Read, Write};
+use std::fs::File;
+use std::io::{self, BufWriter, Read, Write};
 use std::process::{Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
-use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use signal_hook::consts::signal::SIGINT;
-use signal_hook::flag;
+use rom::cache::BuildReportCache;
 
 use crate::domain::error::Error;
 use crate::infra::command::CommandRunner;
 use crate::infra::exit::exit_code;
 
-const MONITOR_POLL_INTERVAL: Duration = Duration::from_millis(100);
+const CHILD_POLL_INTERVAL: Duration = Duration::from_millis(100);
+// Backpressure the reader so a fast child cannot queue unbounded stderr.
+const READ_CHUNK_CAPACITY: usize = 8;
+const TIMER_INTERVAL: Duration = Duration::from_secs(1);
+
+#[derive(Clone, Copy)]
+struct LiveTerminalSettings {
+    ansi: bool,
+    retire: bool,
+}
+
+fn live_terminal_settings(
+    is_terminal: bool,
+    term_dumb: bool,
+    no_color: bool,
+) -> LiveTerminalSettings {
+    LiveTerminalSettings {
+        ansi: is_terminal && !term_dumb && !no_color,
+        retire: !is_terminal || term_dumb,
+    }
+}
+
+#[cfg(test)]
+fn test_live_terminal_settings() -> LiveTerminalSettings {
+    LiveTerminalSettings {
+        ansi: true,
+        retire: false,
+    }
+}
 
 /// Return the program name, or an error when `cmd` is empty.
 fn program(cmd: &[String]) -> Result<&str, Error> {
@@ -88,24 +114,49 @@ fn run_impl(cmd: &[String], dir: Option<&str>, env: Option<(&str, &str)>) -> Res
     Ok(exit_code(status))
 }
 
-/// Run `cmd` with stderr parsed by ROM while stdin/stdout remain inherited.
-/// The child's exit status, not ROM's, controls the workflow result.
-pub(crate) fn run_monitored_cmd(cmd: &[String]) -> Result<i32, Error> {
-    let live = rom::terminal::is_live();
-    let mut register_interrupt = InterruptSignal::register;
-    run_monitored_cmd_with_signal_setup(cmd, live, &mut register_interrupt)
+fn default_build_report_cache_path() -> io::Result<std::path::PathBuf> {
+    BuildReportCache::default_cache_path().map_err(io::Error::other)
 }
 
-fn run_monitored_cmd_with_signal_setup(
+fn live_monitor_services(
+    enabled: bool,
+) -> io::Result<(Option<BuildReportCache>, Option<std::ffi::OsString>)> {
+    if !enabled {
+        return Ok((None, None));
+    }
+    enabled_monitor_services(default_build_report_cache_path(), rom_log_path())
+}
+
+fn enabled_monitor_services(
+    history_path: io::Result<std::path::PathBuf>,
+    log_path: Option<std::ffi::OsString>,
+) -> io::Result<(Option<BuildReportCache>, Option<std::ffi::OsString>)> {
+    let history = BuildReportCache::new(history_path?);
+    Ok((Some(history), log_path))
+}
+
+fn rom_log_path() -> Option<std::ffi::OsString> {
+    std::env::var_os("NH_ROM_LOG")
+}
+/// Run `cmd` with stderr parsed by ROM while stdin/stdout remain inherited.
+pub(crate) fn run_monitored_cmd(cmd: &[String]) -> Result<i32, Error> {
+    run_monitored_cmd_with_services(cmd, live_monitor_services(!cfg!(test)))
+}
+
+fn run_monitored_cmd_with_services(
     cmd: &[String],
-    live: bool,
-    register_interrupt: &mut dyn FnMut() -> io::Result<InterruptSignal>,
+    services: io::Result<(Option<BuildReportCache>, Option<std::ffi::OsString>)>,
 ) -> Result<i32, Error> {
-    let mut signals = if live {
-        Some(register_interrupt().map_err(Error::Io)?)
-    } else {
-        None
-    };
+    let (history, log_path) = services.map_err(Error::Io)?;
+    let settings = live_terminal_settings(
+        rom::terminal::is_live(),
+        std::env::var("TERM").as_deref() == Ok("dumb"),
+        std::env::var_os("NO_COLOR").is_some(),
+    );
+    let stderr = io::stderr();
+    let mut output = stderr.lock();
+    let mut renderer =
+        LiveRenderer::new(&mut output, settings, history, log_path).map_err(Error::Io)?;
     let mut child = Command::new(program(cmd)?)
         .args(&cmd[1..])
         .stdin(Stdio::inherit())
@@ -113,165 +164,43 @@ fn run_monitored_cmd_with_signal_setup(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(Error::Io)?;
-    let stderr = child
+    let child_stderr = child
         .stderr
         .take()
         .expect("the child stderr is piped above");
-    let output = io::stderr();
-    let mut output = output.lock();
-    if let Some(signals) = signals.as_mut() {
-        return run_live_monitored_child(&mut child, Box::new(stderr), &mut output, signals);
-    }
-    let mut stderr = io::BufReader::new(stderr);
-    let monitor_failed = rom::Monitor::new(rom::Config::default(), &mut output)
-        .process_stream(&mut stderr)
-        .is_err();
-    let mut wait = || child.wait();
-    finish_monitored(monitor_failed, &mut stderr, &mut output, &mut wait)
-}
-
-struct InterruptSignal {
-    signal: i32,
-    received: Arc<AtomicBool>,
-    default_armed: Arc<AtomicBool>,
-}
-
-struct InterruptRegistrationState {
-    received: Arc<AtomicBool>,
-    default_armed: Arc<AtomicBool>,
-}
-
-type SignalRegistrar = dyn FnMut(i32, Arc<AtomicBool>) -> io::Result<()>;
-
-// Signal-hook registrations are process-global; keep one callback pair and toggle its state.
-static INTERRUPT_STATE: OnceLock<Result<InterruptRegistrationState, Arc<io::Error>>> =
-    OnceLock::new();
-
-fn register_interrupt_callbacks(
-    signal: i32,
-    default_armed: Arc<AtomicBool>,
-    received: Arc<AtomicBool>,
-    register_default: &mut SignalRegistrar,
-    register_flag: &mut SignalRegistrar,
-) -> io::Result<()> {
-    register_default(signal, default_armed)?;
-    register_flag(signal, received)
-}
-
-fn clone_interrupt_registration_state(
-    state: &Result<InterruptRegistrationState, Arc<io::Error>>,
-) -> io::Result<InterruptRegistrationState> {
-    match state {
-        Ok(state) => Ok(InterruptRegistrationState {
-            received: Arc::clone(&state.received),
-            default_armed: Arc::clone(&state.default_armed),
-        }),
-        Err(error) => Err(io::Error::new(error.kind(), error.to_string())),
-    }
-}
-
-fn interrupt_registration_state() -> io::Result<InterruptRegistrationState> {
-    clone_interrupt_registration_state(INTERRUPT_STATE.get_or_init(|| {
-        let state = InterruptRegistrationState {
-            received: Arc::new(AtomicBool::new(false)),
-            default_armed: Arc::new(AtomicBool::new(true)),
-        };
-        let mut register_default =
-            |signal, flag| flag::register_conditional_default(signal, flag).map(|_| ());
-        let mut register_flag = |signal, flag| flag::register(signal, flag).map(|_| ());
-        register_interrupt_callbacks(
-            SIGINT,
-            Arc::clone(&state.default_armed),
-            Arc::clone(&state.received),
-            &mut register_default,
-            &mut register_flag,
-        )
-        .map(|()| state)
-        .map_err(Arc::new)
-    }))
-}
-
-fn activate_interrupt_signal(
-    state: io::Result<InterruptRegistrationState>,
-) -> io::Result<InterruptSignal> {
-    let state = state?;
-    state.received.store(false, Ordering::SeqCst);
-    state.default_armed.store(false, Ordering::SeqCst);
-    Ok(InterruptSignal {
-        signal: SIGINT,
-        received: state.received,
-        default_armed: state.default_armed,
-    })
-}
-
-impl InterruptSignal {
-    fn register() -> io::Result<Self> {
-        activate_interrupt_signal(interrupt_registration_state())
-    }
-
-    fn received(&self) -> Option<i32> {
-        self.received.load(Ordering::SeqCst).then_some(self.signal)
-    }
-
-    #[cfg(test)]
-    fn from_flag(signal: i32, received: Arc<AtomicBool>) -> Self {
-        Self {
-            signal,
-            received,
-            default_armed: Arc::new(AtomicBool::new(false)),
-        }
-    }
-
-    fn arm_default(&self) {
-        self.default_armed.store(true, Ordering::SeqCst);
-    }
-
-    fn deactivate(&self) -> Option<i32> {
-        self.arm_default();
-        self.received()
-    }
-}
-
-impl Drop for InterruptSignal {
-    fn drop(&mut self) {
-        self.arm_default();
-    }
+    run_live_monitored_child(&mut child, Box::new(child_stderr), &mut renderer)
 }
 
 fn run_live_monitored_child(
     child: &mut std::process::Child,
     stderr: Box<dyn Read + Send>,
-    output: &mut dyn Write,
-    interrupt: &InterruptSignal,
-) -> Result<i32, Error> {
-    let mut poll_child = || child.try_wait();
-    run_live_monitored_child_with_poll(stderr, output, interrupt, &mut poll_child)
-}
-
-fn run_live_monitored_child_with_poll(
-    stderr: Box<dyn Read + Send>,
-    output: &mut dyn Write,
-    interrupt: &InterruptSignal,
-    poll_child: &mut dyn FnMut() -> io::Result<Option<ExitStatus>>,
+    renderer: &mut LiveRenderer<'_>,
 ) -> Result<i32, Error> {
     let chunks = read_chunks(stderr);
-    let outcome = run_live_monitor(&chunks, output, poll_child, interrupt)?;
-    // ROM is best-effort; the child's exit status controls the workflow.
+    let mut poll_child = || child.try_wait();
+    let monitor_result = run_live_monitor_with_renderer(&chunks, renderer, &mut poll_child);
+    drop(chunks);
+    let outcome = match monitor_result {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            // Cleanup is best-effort; retain the monitor error as the cause.
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
+        }
+    };
+    // A final presentation failure must not mask the rebuild's exit status.
     let _ = outcome.failed;
-    let status = outcome.child_status;
-    match outcome.interrupted_by {
-        Some(signal) => Ok(128 + signal),
-        None => Ok(exit_code(status)),
-    }
+    Ok(exit_code(outcome.child_status))
 }
 
 fn read_chunks(mut input: Box<dyn Read + Send>) -> Receiver<io::Result<Vec<u8>>> {
-    let (sender, receiver) = mpsc::channel();
+    let (sender, receiver) = mpsc::sync_channel(READ_CHUNK_CAPACITY);
     std::thread::spawn(move || forward_chunks(input.as_mut(), &sender));
     receiver
 }
 
-fn forward_chunks(input: &mut dyn Read, sender: &mpsc::Sender<io::Result<Vec<u8>>>) {
+fn forward_chunks(input: &mut dyn Read, sender: &mpsc::SyncSender<io::Result<Vec<u8>>>) {
     let mut buffer = [0; 8192];
     loop {
         match input.read(&mut buffer) {
@@ -309,6 +238,7 @@ fn read_output(input: &mut dyn Read, sender: &mpsc::Sender<Vec<u8>>) {
     }
 }
 
+#[cfg(test)]
 fn render_failed(result: &io::Result<bool>) -> bool {
     result.is_err()
 }
@@ -317,6 +247,7 @@ fn record_io_failure(result: &io::Result<()>, failed: &mut bool) {
     *failed |= result.is_err();
 }
 
+#[cfg(test)]
 fn disable_live_terminal(
     terminal: &mut rom::terminal::LiveTerminal<&mut dyn Write>,
     failed: &mut bool,
@@ -325,6 +256,7 @@ fn disable_live_terminal(
     let _ = terminal.retire();
 }
 
+#[cfg(test)]
 fn handle_render_result(
     failed_render: bool,
     terminal: &mut rom::terminal::LiveTerminal<&mut dyn Write>,
@@ -335,154 +267,241 @@ fn handle_render_result(
     }
 }
 
+struct Recorder {
+    file: BufWriter<File>,
+    start: Instant,
+    partial: Vec<u8>,
+}
+
+impl Recorder {
+    fn new(file: File) -> Self {
+        Self {
+            file: BufWriter::new(file),
+            start: Instant::now(),
+            partial: Vec::new(),
+        }
+    }
+
+    fn from_path(path: Option<std::ffi::OsString>) -> io::Result<Option<Self>> {
+        let Some(path) = path else {
+            return Ok(None);
+        };
+        let file = File::create(path)?;
+        Ok(Some(Self::new(file)))
+    }
+
+    fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.partial.extend_from_slice(bytes);
+        let Some(end) = self.partial.iter().rposition(|&byte| byte == b'\n') else {
+            return Ok(());
+        };
+        let elapsed = self.start.elapsed().as_secs_f64();
+        for line in String::from_utf8_lossy(&self.partial[..end]).split('\n') {
+            write_recorded_line(&mut self.file, elapsed, line)?;
+        }
+        self.partial.drain(..=end);
+        self.file.flush()
+    }
+}
+
+fn write_recorded_line(writer: &mut dyn Write, elapsed: f64, line: &str) -> io::Result<()> {
+    write!(writer, "{{\"t\":{elapsed},\"line\":")?;
+    write_json_string(writer, line)?;
+    writer.write_all(b"}\n")
+}
+
+fn write_json_string(writer: &mut dyn Write, value: &str) -> io::Result<()> {
+    writer.write_all(b"\"")?;
+    for character in value.chars() {
+        write_json_character(writer, character)?;
+    }
+    writer.write_all(b"\"")
+}
+
+fn write_json_character(writer: &mut dyn Write, character: char) -> io::Result<()> {
+    match character {
+        '"' => writer.write_all(b"\\\""),
+        '\\' => writer.write_all(b"\\\\"),
+        '\n' => writer.write_all(b"\\n"),
+        '\r' => writer.write_all(b"\\r"),
+        '\t' => writer.write_all(b"\\t"),
+        character if character <= '\u{1f}' => write!(writer, "\\u{:04x}", character as u32),
+        character => {
+            let mut encoded = [0; 4];
+            writer.write_all(character.encode_utf8(&mut encoded).as_bytes())
+        }
+    }
+}
+
 struct LiveMonitorOutcome {
     failed: bool,
-    interrupted_by: Option<i32>,
     child_status: ExitStatus,
 }
 
 struct LiveRenderer<'a> {
-    start: Instant,
     stream: rom::StreamEngine,
     terminal: rom::terminal::LiveTerminal<&'a mut dyn Write>,
     render: rom::RenderConfig,
+    last_frame: Instant,
+    dirty: bool,
     failed: bool,
+    history: Option<BuildReportCache>,
+    recorder: Option<Recorder>,
 }
 
 impl<'a> LiveRenderer<'a> {
-    fn new(output: &'a mut dyn Write) -> Self {
+    fn new(
+        output: &'a mut dyn Write,
+        settings: LiveTerminalSettings,
+        history: Option<BuildReportCache>,
+        log_path: Option<std::ffi::OsString>,
+    ) -> io::Result<Self> {
+        let recorder = Recorder::from_path(log_path)?;
+        Self::build(output, settings, history, recorder)
+    }
+
+    fn build(
+        output: &'a mut dyn Write,
+        settings: LiveTerminalSettings,
+        history: Option<BuildReportCache>,
+        recorder: Option<Recorder>,
+    ) -> io::Result<Self> {
         let config = rom::Config::default();
         let mut render = config.render;
-        render.ansi = true;
+        render.ansi = settings.ansi;
         let mut stream = rom::StreamEngine::new(config.engine);
         stream
             .engine_mut()
             .set_resolver(rom::FilesystemResolver::default());
-        let mut terminal = rom::terminal::LiveTerminal::new(output);
-        let mut failed = terminal
-            .render(stream.engine().state(), &render, 0.0, false)
-            .is_err();
-        if failed {
-            disable_live_terminal(&mut terminal, &mut failed);
+        if let Some(history) = &history {
+            stream.engine_mut().load_history(history);
         }
-        Self {
-            start: Instant::now(),
+        let mut terminal = rom::terminal::LiveTerminal::new(output);
+        if settings.retire {
+            terminal.retire()?;
+        }
+        Ok(Self {
             stream,
             terminal,
             render,
-            failed,
-        }
+            last_frame: Instant::now(),
+            dirty: false,
+            failed: false,
+            history,
+            recorder,
+        })
+    }
+
+    fn start(&mut self) -> io::Result<()> {
+        self.terminal.render(
+            self.stream.engine().state(),
+            &self.render,
+            rom::state::current_time(),
+            false,
+        )?;
+        Ok(())
     }
 
     fn is_retired(&self) -> bool {
         self.terminal.is_retired()
     }
 
-    fn retire(&mut self) {
-        disable_live_terminal(&mut self.terminal, &mut self.failed);
-    }
-
-    fn process_bytes(&mut self, bytes: &[u8]) {
-        if self.is_retired() {
-            let _ = self.terminal.write_passthrough(bytes);
-            return;
-        }
-        let time = self.start.elapsed().as_secs_f64();
-        if let Ok(processed) = self.stream.push_at(bytes, time) {
-            if write_rom_output(processed.output, &mut self.terminal, &self.render).is_err()
-                || render_failed(&self.terminal.render(
-                    self.stream.engine().state(),
-                    &self.render,
-                    time,
-                    false,
-                ))
-            {
-                self.retire();
-            }
+    fn wait_interval(&self) -> Duration {
+        if self.dirty || (!self.is_retired() && self.stream.engine().state().has_unfinished()) {
+            self.terminal
+                .frame_interval()
+                .saturating_sub(self.last_frame.elapsed())
         } else {
-            self.retire();
-            let _ = self.terminal.write_passthrough(bytes);
+            self.terminal.frame_interval()
         }
     }
 
-    fn tick(&mut self) {
-        if self.is_retired() {
-            return;
+    fn process_bytes(&mut self, bytes: &[u8]) -> io::Result<()> {
+        if let Some(recorder) = &mut self.recorder {
+            recorder.write(bytes)?;
         }
-        let time = self.start.elapsed().as_secs_f64();
-        let engine = self.stream.engine_mut();
-        engine.poll_lookups(time);
-        engine.sample_usage(time);
-        let result = self
-            .terminal
-            .render(self.stream.engine().state(), &self.render, time, false);
-        handle_render_result(render_failed(&result), &mut self.terminal, &mut self.failed);
+        let processed = self
+            .stream
+            .push_at(bytes, rom::state::current_time())
+            .map_err(io::Error::other)?;
+        self.dirty |= processed.changed || !processed.output.is_empty();
+        write_rom_output(processed.output, &mut self.terminal, &self.render)
+    }
+
+    fn tick(&mut self) -> io::Result<()> {
+        let now = Instant::now();
+        let time = rom::state::current_time();
+        self.dirty |= self.stream.engine_mut().poll_lookups(time);
+        let animating = !self.is_retired() && self.stream.engine().state().has_unfinished();
+        let frame_due = now.duration_since(self.last_frame) >= self.terminal.frame_interval();
+        let timer_due = now.duration_since(self.last_frame) >= TIMER_INTERVAL;
+        if ((self.dirty || animating) && frame_due) || timer_due {
+            self.terminal
+                .render(self.stream.engine().state(), &self.render, time, false)?;
+            self.last_frame = now;
+            self.dirty = false;
+        }
+        Ok(())
     }
 
     fn finish_frame(&mut self, time: f64, result: &io::Result<bool>) {
-        match result {
-            Ok(true) => self.failed |= self.terminal.finish().is_err(),
-            Ok(false) => {
-                record_io_failure(
-                    &self
-                        .terminal
-                        .append_final(self.stream.engine().state(), &self.render, time),
-                    &mut self.failed,
-                );
-            }
-            Err(_) => self.failed = true,
+        if result.is_err() {
+            self.failed = true;
+        } else if self.is_retired() {
+            record_io_failure(
+                &self
+                    .terminal
+                    .append_final(self.stream.engine().state(), &self.render, time),
+                &mut self.failed,
+            );
         }
+        self.failed |= self.terminal.finish().is_err();
     }
 
-    fn finish(&mut self, retire_graph: bool) {
-        let time = self.start.elapsed().as_secs_f64();
-        if retire_graph {
-            match self.stream.finish_at(time) {
-                Ok(finished) => {
-                    record_io_failure(
-                        &write_rom_output(finished.output, &mut self.terminal, &self.render),
-                        &mut self.failed,
-                    );
-                }
-                Err(_) => self.failed = true,
-            }
-            self.failed |= self.terminal.retire().is_err();
-        } else if !self.is_retired() {
-            if let Ok(finished) = self.stream.finish_at(time) {
-                record_io_failure(
-                    &write_rom_output(finished.output, &mut self.terminal, &self.render),
-                    &mut self.failed,
-                );
-                let result =
-                    self.terminal
-                        .render(self.stream.engine().state(), &self.render, time, true);
-                self.finish_frame(time, &result);
-            } else {
-                self.failed = true;
-                let _ = self.terminal.retire();
-            }
+    fn finish(&mut self, succeeded: bool) {
+        let time = rom::state::current_time();
+        let Ok(finished) = self.stream.finish_at(time) else {
+            self.failed = true;
+            return;
+        };
+        record_io_failure(
+            &write_rom_output(finished.output, &mut self.terminal, &self.render),
+            &mut self.failed,
+        );
+        if succeeded {
+            self.stream.engine_mut().mark_planned_available();
+        }
+        let result = self
+            .terminal
+            .render(self.stream.engine().state(), &self.render, time, true);
+        self.finish_frame(time, &result);
+        if let Some(history) = &self.history
+            && self.stream.engine().save_history(history).is_err()
+        {
+            self.failed = true;
         }
     }
 }
 
 /// Renders ROM's live dashboard until both stderr is drained and the child exits.
+#[cfg(test)]
 fn run_live_monitor(
     input: &Receiver<io::Result<Vec<u8>>>,
-    output: &mut dyn Write,
+    renderer: &mut LiveRenderer<'_>,
     poll_child: &mut dyn FnMut() -> io::Result<Option<ExitStatus>>,
-    interrupt: &InterruptSignal,
 ) -> Result<LiveMonitorOutcome, Error> {
-    let mut renderer = LiveRenderer::new(output);
-    let mut interrupted_by = None;
+    run_live_monitor_with_renderer(input, renderer, poll_child)
+}
+
+fn run_live_monitor_with_renderer(
+    input: &Receiver<io::Result<Vec<u8>>>,
+    renderer: &mut LiveRenderer<'_>,
+    poll_child: &mut dyn FnMut() -> io::Result<Option<ExitStatus>>,
+) -> Result<LiveMonitorOutcome, Error> {
+    renderer.start().map_err(Error::Io)?;
     let mut child_status = None;
     let mut stream_ended = false;
     let child_status = loop {
-        if interrupted_by.is_none()
-            && let Some(signal) = interrupt.received()
-        {
-            interrupted_by = Some(signal);
-            renderer.retire();
-        }
         if child_status.is_none() {
             child_status = poll_child().map_err(Error::Io)?;
         }
@@ -490,26 +509,22 @@ fn run_live_monitor(
             if let Some(status) = child_status {
                 break status;
             }
-            std::thread::sleep(MONITOR_POLL_INTERVAL);
+            std::thread::sleep(CHILD_POLL_INTERVAL);
             continue;
         }
-        match input.recv_timeout(MONITOR_POLL_INTERVAL) {
-            Ok(Ok(bytes)) => renderer.process_bytes(&bytes),
-            Ok(Err(_)) => renderer.retire(),
-            Err(mpsc::RecvTimeoutError::Timeout) => renderer.tick(),
+        match input.recv_timeout(renderer.wait_interval()) {
+            Ok(Ok(bytes)) => renderer.process_bytes(&bytes).map_err(Error::Io)?,
+            Ok(Err(error)) => return Err(Error::Io(error)),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => stream_ended = true,
         }
+        renderer.tick().map_err(Error::Io)?;
     };
-    let signal_during_teardown = interrupt.deactivate();
-    if interrupted_by.is_none() {
-        interrupted_by = signal_during_teardown;
-    }
-    renderer.finish(interrupted_by.is_some() || !child_status.success());
+    renderer.finish(child_status.success());
     Ok(LiveMonitorOutcome {
         failed: renderer.failed
             || renderer.stream.engine().state().has_errors()
             || renderer.stream.engine().state().has_unfinished(),
-        interrupted_by,
         child_status,
     })
 }
@@ -530,6 +545,7 @@ fn write_rom_output(
     Ok(())
 }
 
+#[cfg(test)]
 fn finish_monitored(
     monitor_failed: bool,
     stderr: &mut dyn io::Read,
@@ -544,6 +560,7 @@ fn finish_monitored(
     wait_exit_code(wait)
 }
 
+#[cfg(test)]
 fn wait_exit_code(
     wait: &mut dyn FnMut() -> io::Result<std::process::ExitStatus>,
 ) -> Result<i32, Error> {
@@ -582,6 +599,243 @@ pub(crate) fn probe_cmd(cmd: &[String]) -> Result<i32, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recorder_writes_jsonl_with_escaped_lines() {
+        let mut output = Vec::new();
+        write_recorded_line(
+            &mut output,
+            1.25,
+            "quote: \"\\\" tab:\t newline:\n carriage:\r control:\u{1} é",
+        )
+        .expect("write recorded line");
+        assert_eq!(
+            output,
+            b"{\"t\":1.25,\"line\":\"quote: \\\"\\\\\\\" tab:\\t newline:\\n carriage:\\r control:\\u0001 \xc3\xa9\"}\n"
+        );
+    }
+
+    #[test]
+    fn recorder_serialization_propagates_writer_errors() {
+        assert!(write_recorded_line(&mut FailingWriter, 1.0, "record").is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn recorder_propagates_log_flush_errors() {
+        let file = File::create("/dev/full").expect("open full device");
+        let mut recorder = Recorder::new(file);
+        let mut record = vec![b'a'; 16 * 1024];
+        record.push(b'\n');
+        assert!(recorder.write(&record).is_err());
+    }
+
+    #[test]
+    fn recorder_keeps_partial_lines_until_a_newline() {
+        let path =
+            std::env::temp_dir().join(format!("rx-rom-recorder-{}.jsonl", std::process::id()));
+        let mut recorder = Recorder::from_path(Some(path.as_os_str().to_owned()))
+            .expect("open recorder log")
+            .expect("path creates a recorder");
+        recorder.write(b"first").expect("buffer partial line");
+        assert_eq!(
+            File::open(&path)
+                .expect("open recorder fixture")
+                .metadata()
+                .expect("metadata")
+                .len(),
+            0
+        );
+        recorder
+            .write(b" line\nsecond\npartial")
+            .expect("write complete lines");
+        drop(recorder);
+        let json_lines = std::fs::read_to_string(&path).expect("read recorder fixture");
+        std::fs::remove_file(path).expect("remove recorder fixture");
+        assert!(json_lines.contains("\"line\":\"first line\""));
+        assert!(json_lines.contains("\"line\":\"second\""));
+        assert!(!json_lines.contains("partial"));
+        assert_eq!(json_lines.lines().count(), 2);
+    }
+
+    #[test]
+    fn recorder_serialization_propagates_json_string_errors() {
+        let mut writer = FailingAfter {
+            writes: 0,
+            fail_on: 4,
+        };
+        assert!(write_recorded_line(&mut writer, 1.0, "record").is_err());
+    }
+
+    #[test]
+    fn recorder_serialization_propagates_character_errors() {
+        let mut writer = FailingAfter {
+            writes: 0,
+            fail_on: 5,
+        };
+        assert!(write_recorded_line(&mut writer, 1.0, "record").is_err());
+    }
+
+    #[test]
+    fn recorder_rejects_a_directory_as_the_log_file() {
+        assert!(Recorder::from_path(Some(std::env::temp_dir().into_os_string())).is_err());
+    }
+
+    #[test]
+    fn recorder_is_disabled_without_a_log_path() {
+        assert!(
+            Recorder::from_path(None)
+                .expect("no recorder without a path")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn default_history_path_comes_from_rom() {
+        let path = default_build_report_cache_path().expect("default ROM history path");
+        assert!(path.ends_with("rom/build-reports-v1.csv"));
+    }
+
+    #[test]
+    fn live_renderer_retires_when_terminal_settings_require_it() {
+        let settings = LiveTerminalSettings {
+            ansi: false,
+            retire: true,
+        };
+        let mut output = Vec::new();
+        let renderer = LiveRenderer::new(&mut output, settings, None, None)
+            .expect("retire append-only renderer");
+        assert!(renderer.terminal.is_retired());
+    }
+
+    struct FailingFlush;
+
+    impl Write for FailingFlush {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Err(io::Error::other("injected flush failure"))
+        }
+    }
+
+    #[test]
+    fn live_renderer_propagates_terminal_retirement_errors() {
+        let mut writer = FailingFlush;
+        assert_eq!(writer.write(b"pending").expect("write fixture"), 7);
+        let settings = LiveTerminalSettings {
+            ansi: false,
+            retire: true,
+        };
+        assert!(LiveRenderer::new(&mut FailingFlush, settings, None, None).is_err());
+    }
+
+    #[test]
+    fn live_renderer_records_stderr_chunks() {
+        let path =
+            std::env::temp_dir().join(format!("rx-rom-renderer-{}.jsonl", std::process::id()));
+        let mut output = Vec::new();
+        let mut renderer = LiveRenderer::new(
+            &mut output,
+            test_live_terminal_settings(),
+            None,
+            Some(path.as_os_str().to_owned()),
+        )
+        .expect("initialize renderer with recorder");
+        renderer
+            .process_bytes(b"plain output\n")
+            .expect("record stderr");
+        drop(renderer);
+        let json_lines = std::fs::read_to_string(&path).expect("read renderer log");
+        std::fs::remove_file(path).expect("remove renderer log");
+        assert!(json_lines.contains("\"line\":\"plain output\""));
+    }
+
+    #[test]
+    fn live_renderer_propagates_recorder_creation_errors() {
+        let mut output = Vec::new();
+        assert!(
+            LiveRenderer::new(
+                &mut output,
+                test_live_terminal_settings(),
+                None,
+                Some(std::env::temp_dir().into_os_string()),
+            )
+            .is_err()
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn live_renderer_propagates_recorder_write_errors() {
+        let mut output = Vec::new();
+        let mut renderer = LiveRenderer::new(
+            &mut output,
+            test_live_terminal_settings(),
+            None,
+            Some(std::ffi::OsString::from("/dev/full")),
+        )
+        .expect("open full device as recorder");
+        assert!(renderer.process_bytes(b"record\n").is_err());
+    }
+
+    #[test]
+    fn live_monitor_services_can_be_disabled_or_resolved() {
+        let (history, log_path) = live_monitor_services(false).expect("disable monitor services");
+        assert!(history.is_none() && log_path.is_none());
+
+        let (history, log_path) = live_monitor_services(true).expect("resolve monitor services");
+        assert!(history.is_some());
+        assert_eq!(log_path.is_some(), rom_log_path().is_some());
+        assert!(enabled_monitor_services(Err(io::Error::other("history path")), None).is_err());
+        assert!(
+            run_monitored_cmd_with_services(&[], Err(io::Error::other("monitor services")),)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn renderer_loads_and_saves_an_injected_history_cache() {
+        let directory = std::env::temp_dir().join(format!("rx-rom-history-{}", std::process::id()));
+        std::fs::create_dir(&directory).expect("create history fixture directory");
+        let cache = BuildReportCache::new(directory.join("history.csv"));
+        let mut output = Vec::new();
+        let mut renderer = LiveRenderer::new(
+            &mut output,
+            test_live_terminal_settings(),
+            Some(cache),
+            None,
+        )
+        .expect("initialize renderer with history");
+        renderer.finish(true);
+        assert!(!renderer.failed);
+        drop(renderer);
+        std::fs::remove_dir_all(directory).expect("remove history fixture directory");
+    }
+
+    #[test]
+    fn renderer_marks_a_history_save_error() {
+        let history_path =
+            std::env::temp_dir().join(format!("rx-rom-history-error-{}", std::process::id()));
+        std::fs::create_dir(&history_path).expect("create invalid cache target directory");
+        let lock_path = history_path.with_extension("lock");
+        let mut output = Vec::new();
+        let cache = BuildReportCache::new(history_path.clone());
+        let mut renderer = LiveRenderer::new(
+            &mut output,
+            test_live_terminal_settings(),
+            Some(cache),
+            None,
+        )
+        .expect("initialize renderer with invalid history target");
+        renderer.finish(true);
+        assert!(renderer.failed);
+        drop(renderer);
+        std::fs::remove_dir_all(history_path).expect("remove invalid cache target");
+        std::fs::remove_file(lock_path).expect("remove cache lock fixture");
+    }
+
     use crate::test_support::FailingWriter;
 
     fn wait_error() -> io::Result<std::process::ExitStatus> {
@@ -665,13 +919,10 @@ mod tests {
         let executable = std::env::current_exe().expect("test executable");
         for (mode, cols, rows) in [
             ("valid", "100", "30"),
-            ("failed", "100", "30"),
-            ("post-monitor-control", "100", "30"),
-            ("invalid", "100", "30"),
             ("unfinished", "100", "30"),
-            ("malformed-tail", "100", "30"),
             ("partial", "100", "30"),
             ("active", "100", "30"),
+            ("continuous", "100", "30"),
             ("narrow", "10", "4"),
             ("io-initial", "100", "30"),
             ("io-read", "100", "30"),
@@ -682,76 +933,33 @@ mod tests {
             ("io-default", "100", "30"),
             ("io-finish-retire", "100", "30"),
             ("io-final-render", "100", "30"),
+            ("interrupt-probe", "100", "30"),
             ("io-finish", "100", "30"),
         ] {
             let transcript = run_rom_pty_case(&executable, mode, cols, rows);
             if mode == "valid" {
                 assert!(transcript.contains("\u{1b}[?2026h"), "{transcript:?}");
                 assert!(transcript.contains("plain passthrough"));
-            } else if mode == "invalid" {
-                assert!(transcript.contains("@nix invalid"));
-            } else if mode == "failed" {
-                let marker = transcript
-                    .find("child-failed")
-                    .expect("failure status marker");
-                let active = transcript
-                    .find("\u{f04b}\u{a0}1")
-                    .expect("active ROM frame before child failure");
-                let clear = transcript[..marker]
-                    .rfind("\x1b[2K")
-                    .expect("graph clear before failure marker");
-                assert!(active < clear && clear < marker);
-                assert!(!transcript[clear..marker].contains("Finished after"));
-                assert!(transcript.contains("failure-diagnostic"));
             } else if mode == "partial" {
                 assert!(transcript.find("partial prompt>") < transcript.find("child-done"));
-            } else if mode == "active" {
+            } else if mode == "active" || mode == "continuous" {
                 let done = transcript.find("child-done").expect("child completion");
                 assert!(transcript[..done].contains("\u{f04b}\u{a0}1"));
             }
         }
+        let failed = run_rom_failed_case(&executable);
+        let marker = failed.find("child-failed").expect("failure status marker");
+        let active = failed
+            .find("\u{f04b}\u{a0}1")
+            .expect("active ROM frame before child failure");
+        assert!(active < marker);
+        assert!(
+            failed[..marker].contains("Input ended with 1 unfinished activity"),
+            "{failed:?}"
+        );
+        assert!(failed.contains("failure-diagnostic"));
         run_rom_interactive_case(&executable);
         run_rom_interrupt_case(&executable);
-        run_rom_post_monitor_signal_case(&executable);
-    }
-
-    #[cfg(target_os = "linux")]
-    fn post_monitor_sends_signal(mode: &str) -> bool {
-        mode == "post-monitor"
-    }
-
-    #[cfg(target_os = "linux")]
-    fn run_rom_post_monitor_child(
-        send_signal: bool,
-        raise: fn(i32) -> io::Result<()>,
-        output: &mut dyn Write,
-    ) -> io::Result<()> {
-        let status = run_monitored_cmd(&["true".into()]).expect("monitor child");
-        assert_eq!(status, 0);
-        output.write_all(b"monitor-returned\n")?;
-        if send_signal {
-            raise(SIGINT)?;
-        }
-        output.write_all(b"post-monitor-signal-returned\n")?;
-        Ok(())
-    }
-
-    #[cfg(target_os = "linux")]
-    fn no_raise(signal: i32) -> io::Result<()> {
-        if signal == SIGINT {
-            Ok(())
-        } else {
-            Err(io::Error::other("unexpected signal"))
-        }
-    }
-
-    #[cfg(target_os = "linux")]
-    fn fail_raise(signal: i32) -> io::Result<()> {
-        if signal == SIGINT {
-            Err(io::Error::other("signal delivery failed"))
-        } else {
-            Ok(())
-        }
     }
 
     #[cfg(target_os = "linux")]
@@ -761,23 +969,12 @@ mod tests {
             run_live_monitor_failure(mode);
             return;
         }
-        if mode == "post-monitor" || mode == "post-monitor-control" {
-            let stderr = io::stderr();
-            let mut output = stderr.lock();
-            run_rom_post_monitor_child(
-                post_monitor_sends_signal(mode),
-                signal_hook::low_level::raise,
-                &mut output,
-            )
-            .expect("post-monitor child signal action");
-            return;
-        }
         if mode == "failed" {
             let command = [
                 String::from("sh"),
                 String::from("-c"),
                 String::from(
-                    r#"printf '%s\n' '@nix {"action":"start","id":10,"level":3,"parent":0,"text":"building demo","type":105,"fields":["/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-demo.drv","",1,1]}' >&2; printf 'failure-diagnostic\n' >&2; exit 1"#,
+                    r#"printf '%s\n' '@nix {"action":"start","id":10,"level":3,"parent":0,"text":"building demo","type":105,"fields":["/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-demo.drv","",1,1]}' >&2; IFS= read -r answer; printf 'failure-diagnostic\n' >&2; exit 1"#,
                 ),
             ];
             assert_eq!(run_monitored_cmd(&command).expect("failed child"), 1);
@@ -786,30 +983,22 @@ mod tests {
                 .expect("write failure marker");
             return;
         }
-        if mode == "interrupt" {
-            assert_eq!(
-                run_monitored_cmd(&["true".into()]).expect("first monitor"),
-                0
-            );
-            let command = [
-                String::from("sh"),
-                String::from("-c"),
-                String::from(
-                    r#"printf '%s\n' '@nix {"action":"start","id":10,"level":3,"parent":0,"text":"building demo","type":105,"fields":["/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-demo.drv","",1,1]}' >&2; sleep 30"#,
-                ),
-            ];
-            assert_eq!(run_monitored_cmd(&command).expect("interrupted child"), 130);
+        if mode.starts_with("interrupt") {
+            let command = interrupt_child_command(mode == "interrupt");
+            assert!(run_monitored_cmd(&command).is_ok());
+            return;
+        }
+        if mode == "continuous" {
+            run_rom_continuous_case();
             return;
         }
         let script = match mode {
-            "invalid" => r"printf '%s\n' '@nix invalid' 'after invalid' >&2",
             "unfinished" | "active" => {
                 r#"printf '%s\n' '@nix {"action":"start","id":10,"level":3,"parent":0,"text":"building demo","type":105,"fields":["/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-demo.drv","",1,1]}' >&2"#
             }
-            "malformed-tail" => "printf '%s' '@nix {\\\"action\\\":' >&2",
             "partial" => "printf 'partial prompt> ' >&2; sleep 1; printf 'child-done\\n' >&2",
             "stdin" => {
-                "printf '@nix invalid\\npartial prompt> ' >&2; IFS= read -r answer; printf 'child-done\\n' >&2"
+                "printf '@nix {\\\"action\\\":\\\"msg\\\",\\\"level\\\":3,\\\"msg\\\":\\\"prompt\\\"}\\npartial prompt> ' >&2; IFS= read -r answer; printf 'child-done\\n' >&2"
             }
             _ => {
                 r#"printf '%s\n' 'plain passthrough' '@nix {"action":"msg","level":3,"msg":"from child"}' >&2"#
@@ -822,6 +1011,44 @@ mod tests {
         };
         let command = [String::from("sh"), String::from("-c"), script];
         assert_eq!(run_monitored_cmd(&command).expect("run monitored child"), 0);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn run_rom_continuous_case() {
+        let stderr = io::stderr();
+        let mut output = stderr.lock();
+        let mut renderer = test_renderer(&mut output);
+        renderer.last_frame = Instant::now()
+            .checked_sub(Duration::from_secs(2))
+            .expect("monotonic clock has exceeded two seconds");
+        let (sender, receiver) = mpsc::channel();
+        sender
+            .send(Ok(b"@nix {\"action\":\"start\",\"id\":10,\"level\":3,\"parent\":0,\"text\":\"building demo\",\"type\":105,\"fields\":[\"/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-demo.drv\",\"\",1,1]}\n".to_vec()))
+            .expect("send ROM start event");
+        sender
+            .send(Ok(b"child-done\n".to_vec()))
+            .expect("send completion marker");
+        drop(sender);
+        let mut poll_child = poll_success_status;
+        run_live_monitor(&receiver, &mut renderer, &mut poll_child)
+            .expect("render between queued chunks");
+    }
+
+    #[cfg(target_os = "linux")]
+    fn interrupt_child_command(wait_for_interrupt: bool) -> [String; 3] {
+        let script = if wait_for_interrupt {
+            r#"printf '%s\n' '@nix {"action":"start","id":10,"level":3,"parent":0,"text":"building demo","type":105,"fields":["/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-demo.drv","",1,1]}' >&2; sleep 30"#
+        } else {
+            "true"
+        };
+        [String::from("sh"), String::from("-c"), String::from(script)]
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn interrupt_child_command_supports_waiting_and_immediate_modes() {
+        assert!(interrupt_child_command(true)[2].contains("sleep 30"));
+        assert_eq!(interrupt_child_command(false)[2], "true");
     }
 
     #[cfg(target_os = "linux")]
@@ -846,6 +1073,47 @@ mod tests {
             String::from_utf8_lossy(&output.stderr)
         );
         String::from_utf8_lossy(&output.stdout).into_owned()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn run_rom_failed_case(executable: &std::path::Path) -> String {
+        let command = format!(
+            "stty cols 100 rows 30; TERM=xterm-256color RX_ROM_PTY_CHILD=failed {} --exact infra::process::tests::run_monitored_renders_rom_dashboard_on_a_tty --nocapture",
+            shell_quote(&executable.display().to_string())
+        );
+        let mut child = Command::new("script")
+            .args(["-qefc", &command, "/dev/null"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("start failed-build pseudo-terminal");
+        let mut child_stdin = child.stdin.take().expect("script stdin");
+        let child_stdout = child.stdout.take().expect("script stdout");
+        let (sender, receiver) = mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            let mut child_stdout = child_stdout;
+            read_output(&mut child_stdout, &sender);
+        });
+        let active = "\u{f04b}\u{a0}1".as_bytes();
+        let mut transcript = Vec::new();
+        while !transcript
+            .windows(active.len())
+            .any(|window| window == active)
+        {
+            transcript.extend(
+                receiver
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("active ROM frame before failed-build completion"),
+            );
+        }
+        child_stdin
+            .write_all(b"fail\n")
+            .expect("release failed child");
+        drop(child_stdin);
+        assert!(child.wait().expect("wait for failed build pty").success());
+        reader.join().expect("join failed-build pty reader");
+        transcript.extend(receiver.try_iter().flatten());
+        String::from_utf8_lossy(&transcript).into_owned()
     }
 
     #[cfg(target_os = "linux")]
@@ -881,54 +1149,18 @@ mod tests {
         }
         child_stdin.write_all(b"\x03").expect("send Ctrl-C");
         drop(child_stdin);
-        assert!(child.wait().expect("wait for interrupted pty").success());
+        assert_eq!(
+            child.wait().expect("wait for interrupted pty").code(),
+            Some(130)
+        );
         reader.join().expect("join interrupt pty reader");
         transcript.extend(receiver.try_iter().flatten());
         let transcript = String::from_utf8_lossy(&transcript);
         let interrupt = transcript.rfind("^C").expect("terminal echoed Ctrl-C");
         assert!(
-            transcript[interrupt..].contains("\x1b[2K"),
-            "ROM graph cleared after Ctrl-C: {transcript:?}"
+            !transcript[interrupt..].contains("\x1b[2K"),
+            "ROM graph was unexpectedly cleared after Ctrl-C: {transcript:?}"
         );
-    }
-
-    #[cfg(target_os = "linux")]
-    fn run_rom_post_monitor_signal_case(executable: &std::path::Path) {
-        let command = format!(
-            "stty cols 100 rows 30; TERM=xterm-256color RX_ROM_PTY_CHILD=post-monitor {} --exact infra::process::tests::run_monitored_renders_rom_dashboard_on_a_tty --nocapture",
-            shell_quote(&executable.display().to_string())
-        );
-        let mut child = Command::new("script")
-            .args(["-qefc", &command, "/dev/null"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .expect("start post-monitor pseudo-terminal");
-        drop(child.stdin.take().expect("script stdin"));
-        let child_stdout = child.stdout.take().expect("script stdout");
-        let (sender, receiver) = mpsc::channel();
-        let reader = std::thread::spawn(move || {
-            let mut child_stdout = child_stdout;
-            read_output(&mut child_stdout, &sender);
-        });
-        let mut transcript = Vec::new();
-        while !transcript
-            .windows(b"monitor-returned".len())
-            .any(|window| window == b"monitor-returned")
-        {
-            transcript.extend(
-                receiver
-                    .recv_timeout(Duration::from_secs(5))
-                    .expect("monitor completion marker before second Ctrl-C"),
-            );
-        }
-        assert_eq!(
-            child.wait().expect("wait for post-monitor signal").code(),
-            Some(128 + SIGINT)
-        );
-        reader.join().expect("join post-monitor reader");
-        transcript.extend(receiver.try_iter().flatten());
-        assert!(!String::from_utf8_lossy(&transcript).contains("post-monitor-signal-returned"));
     }
 
     #[cfg(target_os = "linux")]
@@ -1006,22 +1238,23 @@ mod tests {
         Command::new("true").status().map(Some)
     }
 
-    fn no_interrupt() -> InterruptSignal {
-        InterruptSignal::from_flag(SIGINT, Arc::new(AtomicBool::new(false)))
+    fn test_renderer(output: &mut dyn Write) -> LiveRenderer<'_> {
+        LiveRenderer::new(output, test_live_terminal_settings(), None, None)
+            .expect("initialize test renderer")
     }
 
     fn run_live_monitor_failure(mode: &str) {
         if mode == "io-read" {
+            let mut output = Vec::new();
+            let mut renderer = test_renderer(&mut output);
             let mut poll_child = poll_success_status;
             assert!(
                 run_live_monitor(
                     &read_chunks(Box::new(FailingReader)),
-                    &mut Vec::new(),
+                    &mut renderer,
                     &mut poll_child,
-                    &no_interrupt(),
                 )
-                .expect("monitor with completed child")
-                .failed
+                .is_err()
             );
             return;
         }
@@ -1049,22 +1282,20 @@ mod tests {
         }
         drop(sender);
         let mut writer = FailingAfter { writes: 0, fail_on };
+        let mut renderer = test_renderer(&mut writer);
         let mut poll_child = poll_success_status;
-        let interrupt = no_interrupt();
-        let result = run_live_monitor(&receiver, &mut writer, &mut poll_child, &interrupt)
-            .expect("monitor with completed child");
-        assert_eq!(
-            result.failed,
-            mode != "io-default",
-            "{mode}: failed={}, status={:?}",
-            result.failed,
-            result.child_status.code()
-        );
+        let result = run_live_monitor(&receiver, &mut renderer, &mut poll_child);
+        if matches!(mode, "io-initial" | "io-parse-retire" | "io-parse-write") {
+            assert!(result.is_err(), "{mode}: monitor error was not propagated");
+        } else {
+            let result = result.expect("monitor with completed child");
+            assert_eq!(result.failed, mode != "io-default", "{mode}");
+        }
     }
 
     #[test]
     fn forward_chunks_stops_when_the_receiver_is_gone() {
-        let (sender, receiver) = mpsc::channel();
+        let (sender, receiver) = mpsc::sync_channel(READ_CHUNK_CAPACITY);
         drop(receiver);
         forward_chunks(&mut io::Cursor::new(b"chunk"), &sender);
     }
@@ -1089,46 +1320,61 @@ mod tests {
         assert!(!send_output(&sender, b"chunk"));
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
-    fn run_rom_post_monitor_child_exercises_both_signal_paths() {
-        assert!(!post_monitor_sends_signal("post-monitor-control"));
-        assert!(post_monitor_sends_signal("post-monitor"));
-        assert!(no_raise(0).is_err());
-        assert!(fail_raise(0).is_ok());
-        let mut output = Vec::new();
-        assert!(run_rom_post_monitor_child(false, no_raise, &mut output).is_ok());
-        assert!(run_rom_post_monitor_child(true, no_raise, &mut output).is_ok());
-        assert!(run_rom_post_monitor_child(true, fail_raise, &mut output).is_err());
-        let mut failing_output = FailingAfter {
+    fn live_monitor_propagates_a_tick_render_error() {
+        let (sender, receiver) = mpsc::channel();
+        let mut output = FailingAfter {
             writes: 0,
             fail_on: 2,
         };
-        assert!(run_rom_post_monitor_child(false, no_raise, &mut failing_output).is_err());
-        let mut first_failing_output = FailingAfter {
-            writes: 0,
-            fail_on: 1,
-        };
-        assert!(run_rom_post_monitor_child(false, no_raise, &mut first_failing_output).is_err());
+        let mut renderer =
+            LiveRenderer::new(&mut output, test_live_terminal_settings(), None, None)
+                .expect("initialize renderer");
+        renderer.dirty = true;
+        renderer.last_frame = Instant::now()
+            .checked_sub(Duration::from_secs(2))
+            .expect("monotonic clock has exceeded two seconds");
+        let mut poll_child = || Ok(None);
+        assert!(run_live_monitor_with_renderer(&receiver, &mut renderer, &mut poll_child).is_err());
+        drop(sender);
     }
 
     #[test]
     fn live_renderer_appends_a_frame_when_render_is_already_final() {
         let mut output = Vec::new();
-        let mut renderer = LiveRenderer::new(&mut output);
+        let mut renderer =
+            LiveRenderer::new(&mut output, test_live_terminal_settings(), None, None)
+                .expect("initialize renderer");
         renderer.finish_frame(0.0, &Ok(false));
         assert!(!renderer.failed);
     }
 
     #[test]
     fn run_live_monitor_returns_a_child_poll_error() {
+        let (sender, receiver) = mpsc::channel();
+        drop(sender);
+        let mut output = Vec::new();
+        let mut renderer = test_renderer(&mut output);
         let mut poll_child = || Err(io::Error::other("child poll failed"));
+        assert!(run_live_monitor(&receiver, &mut renderer, &mut poll_child).is_err());
+    }
+
+    #[test]
+    fn monitor_error_preserves_an_already_exited_child() {
+        let mut child = Command::new("true")
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn completed child");
+        child.wait().expect("wait for completed child");
+        let mut output = Vec::new();
+        let mut renderer =
+            LiveRenderer::new(&mut output, test_live_terminal_settings(), None, None)
+                .expect("initialize renderer");
         assert!(
-            run_live_monitored_child_with_poll(
-                Box::new(io::empty()),
-                &mut Vec::new(),
-                &no_interrupt(),
-                &mut poll_child,
+            run_live_monitored_child(
+                &mut child,
+                Box::new(io::Cursor::new(b"@nix invalid\n")),
+                &mut renderer,
             )
             .is_err()
         );
@@ -1152,8 +1398,9 @@ mod tests {
                 poll_success_status()
             }
         };
-        let interrupt = no_interrupt();
-        let result = run_live_monitor(&receiver, &mut Vec::new(), &mut poll_child, &interrupt)
+        let mut output = Vec::new();
+        let mut renderer = test_renderer(&mut output);
+        let result = run_live_monitor(&receiver, &mut renderer, &mut poll_child)
             .expect("wait for child after EOF");
         assert_eq!(result.child_status.code(), Some(0));
     }
@@ -1165,12 +1412,19 @@ mod tests {
             .send(Ok(b"@nix invalid\\n".to_vec()))
             .expect("send invalid event");
         drop(sender);
+        let mut output = Vec::new();
+        let mut renderer = test_renderer(&mut output);
         let mut poll_child = || Command::new("false").status().map(Some);
-        let interrupt = no_interrupt();
-        let result = run_live_monitor(&receiver, &mut Vec::new(), &mut poll_child, &interrupt)
+        let result = run_live_monitor(&receiver, &mut renderer, &mut poll_child)
             .expect("monitor failed child");
         assert_eq!(result.child_status.code(), Some(1));
         assert!(result.failed);
+    }
+
+    #[test]
+    fn monitored_command_propagates_renderer_creation_errors() {
+        let services = Ok((None, Some(std::env::temp_dir().into_os_string())));
+        assert!(run_monitored_cmd_with_services(&[String::from("true")], services).is_err());
     }
 
     #[test]
@@ -1178,94 +1432,19 @@ mod tests {
         run_live_monitor_failure("io-finish-retire");
     }
 
-    fn register_successful(signal: i32, _: Arc<AtomicBool>) -> io::Result<()> {
-        if signal == SIGINT {
-            Ok(())
-        } else {
-            Err(io::Error::other("unexpected signal"))
-        }
-    }
-
-    fn register_failed(signal: i32, _: Arc<AtomicBool>) -> io::Result<()> {
-        if signal == SIGINT {
-            Err(io::Error::other("registration failed"))
-        } else {
-            Ok(())
-        }
-    }
-
     #[test]
-    fn interrupt_registration_state_clones_cached_values_and_preserves_errors() {
-        let received = Arc::new(AtomicBool::new(false));
-        let default_armed = Arc::new(AtomicBool::new(true));
-        let cloned = clone_interrupt_registration_state(&Ok(InterruptRegistrationState {
-            received: Arc::clone(&received),
-            default_armed: Arc::clone(&default_armed),
-        }))
-        .expect("clone registration state");
-        assert!(Arc::ptr_eq(&cloned.received, &received));
-        assert!(
-            clone_interrupt_registration_state(&Err(Arc::new(io::Error::other(
-                "registration failed",
-            ))))
-            .is_err()
-        );
-    }
+    fn live_terminal_settings_match_nh_color_and_dumb_terminal_rules() {
+        let live = live_terminal_settings(true, false, false);
+        assert!(live.ansi && !live.retire);
 
-    #[test]
-    fn interrupt_signal_activation_toggles_a_test_state_and_propagates_errors() {
-        let signal = activate_interrupt_signal(Ok(InterruptRegistrationState {
-            received: Arc::new(AtomicBool::new(true)),
-            default_armed: Arc::new(AtomicBool::new(true)),
-        }))
-        .expect("activate signal state");
-        assert!(!signal.received.load(Ordering::SeqCst));
-        assert!(!signal.default_armed.load(Ordering::SeqCst));
-        assert!(activate_interrupt_signal(Err(io::Error::other("registration failed"))).is_err());
-    }
+        let no_color = live_terminal_settings(true, false, true);
+        assert!(!no_color.ansi && !no_color.retire);
 
-    #[test]
-    fn interrupt_signal_registration_stops_after_failure() {
-        let received = Arc::new(AtomicBool::new(false));
-        let default_armed = Arc::new(AtomicBool::new(true));
-        let mut default = register_successful;
-        let mut flag = register_failed;
-        assert!(
-            register_interrupt_callbacks(
-                SIGINT,
-                Arc::clone(&default_armed),
-                Arc::clone(&received),
-                &mut default,
-                &mut flag,
-            )
-            .is_err()
-        );
-        let mut default = register_failed;
-        let mut flag = register_successful;
-        assert!(
-            register_interrupt_callbacks(
-                SIGINT,
-                Arc::clone(&default_armed),
-                Arc::clone(&received),
-                &mut default,
-                &mut flag,
-            )
-            .is_err()
-        );
-        let mut default = register_successful;
-        let mut flag = register_successful;
-        assert!(
-            register_interrupt_callbacks(
-                SIGINT,
-                Arc::clone(&default_armed),
-                Arc::clone(&received),
-                &mut default,
-                &mut flag,
-            )
-            .is_ok()
-        );
-        assert!(register_successful(0, Arc::clone(&received)).is_err());
-        assert!(register_failed(0, Arc::clone(&received)).is_ok());
+        let dumb = live_terminal_settings(true, true, false);
+        assert!(!dumb.ansi && dumb.retire);
+
+        let redirected = live_terminal_settings(false, false, false);
+        assert!(!redirected.ansi && redirected.retire);
     }
 
     #[test]
@@ -1289,6 +1468,16 @@ mod tests {
             &mut failed,
         );
         assert!(failed && terminal.is_retired());
+    }
+
+    #[test]
+    fn handle_render_result_keeps_a_healthy_terminal_live() {
+        let mut output = Vec::new();
+        let writer: &mut dyn Write = &mut output;
+        let mut terminal = rom::terminal::LiveTerminal::new(writer);
+        let mut failed = false;
+        handle_render_result(false, &mut terminal, &mut failed);
+        assert!(!failed && !terminal.is_retired());
     }
 
     #[test]
@@ -1341,40 +1530,6 @@ mod tests {
     }
 
     #[test]
-    fn run_monitored_returns_signal_registration_error() {
-        let mut register = || Err(io::Error::other("signal setup"));
-        assert!(
-            run_monitored_cmd_with_signal_setup(&["true".into()], true, &mut register).is_err()
-        );
-    }
-
-    #[test]
-    fn run_live_monitor_handles_signal_after_stderr_eof_before_child_exit() {
-        let (sender, receiver) = mpsc::channel();
-        drop(sender);
-        let flag = Arc::new(AtomicBool::new(false));
-        let interrupt = InterruptSignal::from_flag(SIGINT, Arc::clone(&flag));
-        let mut polls = 0;
-        let mut poll_child = || {
-            polls += 1;
-            if polls == 2 {
-                // The second poll follows the monitor handling the closed stderr receiver.
-                flag.store(true, Ordering::SeqCst);
-            }
-            if polls < 3 {
-                Ok(None)
-            } else {
-                poll_success_status()
-            }
-        };
-        let result = run_live_monitor(&receiver, &mut Vec::new(), &mut poll_child, &interrupt)
-            .expect("monitor after stderr EOF");
-        assert_eq!(result.interrupted_by, Some(SIGINT));
-        assert_eq!(result.child_status.code(), Some(0));
-        assert!(polls >= 3);
-    }
-
-    #[test]
     fn run_monitored_keeps_the_command_status() {
         assert_eq!(
             run_monitored_cmd(&["true".into()]).expect("monitor true"),
@@ -1386,14 +1541,28 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
-    fn run_monitored_drains_stderr_after_invalid_rom_record() {
-        let cmd = vec![
+    fn run_monitored_terminates_the_child_when_rom_rejects_an_invalid_record() {
+        let pid_path =
+            std::env::temp_dir().join(format!("rx-rom-child-{}.pid", std::process::id()));
+        let command = [
             String::from("sh"),
             String::from("-c"),
-            String::from("printf '@nix invalid\\n' >&2"),
+            format!(
+                r#"printf '%s' "$$" > {}; printf '@nix invalid\n' >&2; exec sleep 30"#,
+                shell_quote(&pid_path.display().to_string())
+            ),
         ];
-        assert_eq!(run_monitored_cmd(&cmd).expect("monitor invalid record"), 0);
+        let started = Instant::now();
+        assert!(run_monitored_cmd(&command).is_err());
+        let pid = std::fs::read_to_string(&pid_path)
+            .expect("child writes its pid")
+            .parse::<u32>()
+            .expect("parse child pid");
+        std::fs::remove_file(pid_path).expect("remove child pid fixture");
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
     }
     #[test]
     fn run_monitored_empty_command_returns_error() {

@@ -1,6 +1,6 @@
 # rx
 
-**rx** — CLI mínimo para actualizar NixOS desde tu repo de dotfiles: `git pull`, `nix flake update`, stage de los cambios, `nixos-rebuild switch`, limpieza de generaciones y diff de closures. Dependencias Rust permitidas: `rom` (EUPL-1.2), integrada para monitorizar el rebuild sin binario externo; `signal-hook` (MIT OR Apache-2.0), para capturar SIGINT y emular su acción por defecto después del monitor, sin `unsafe`. Pensado para un único usuario en su máquina.
+**rx** — CLI mínimo para actualizar NixOS desde tu repo de dotfiles: `git pull`, `nix flake update`, stage de los cambios, `nixos-rebuild switch`, limpieza de generaciones y diff de closures. Dependencias Rust permitidas: `rom` (EUPL-1.2), integrada para monitorizar el rebuild sin binario externo. Pensado para un único usuario en su máquina.
 
 > ⚠️ **Usa las skills de Rust: obligatorio, sin excepciones.** Antes de escribir, revisar, refactorizar o portar código, carga las skills de Rust disponibles (descúbrelas si hace falta). Si hay varias, aplica la que corresponda; si dudas, todas. Código que contradiga una skill de Rust está mal aunque compile.
 
@@ -61,7 +61,7 @@ tests/integration.rs       binario real, sin efectos
 - **Error enum**: una variante por modo de fallo — `Io`, `GitPullFailed`, `GitStatusFailed`, `NotAGitRepo`, `FlakeUpdateFailed`, `RebuildFailed`, `PasswordFailed`, `HostnameUnknown`, `CleanupFailed`, `GitAddFailed`, `DiffFailed`, `InvalidArgs`, `InvalidConfig`.
 - **Sin shell**: todo comando externo por argv. El filtrado del diff se hace en Rust.
 - **Fail-fast**: cada paso comprueba el exit status; un fallo aborta antes del siguiente, así el cleanup nunca corre tras un rebuild fallido.
-- **Rebuild con ROM**: la biblioteca `rom` parsea `internal-json` desde stderr de `nixos-rebuild`; stdin/stdout del hijo se heredan, así el prompt de sudo sigue funcionando y el exit que cuenta es el del rebuild. `--rom=false` desactiva el monitor; no se ejecuta un binario ROM externo.
+- **Rebuild con ROM**: la biblioteca `rom` parsea `internal-json` desde stderr de `nixos-rebuild`; stdin/stdout del hijo se heredan, así el prompt de sudo sigue funcionando y el exit que cuenta es el del rebuild. El historial y `NH_ROM_LOG` siguen el contrato de `nh` 4.5.2; Ctrl-C conserva la acción por defecto del grupo foreground y un error de monitor termina al hijo. `--rom=false` desactiva el monitor; no se ejecuta un binario ROM externo.
 - **Rebuild probado por capacidad**: probe `nixos-rebuild --elevate=none list-generations`; exit 0 → `-ng` (`--elevate=sudo --no-reexec`), otro → clásico (`sudo … --fast`). Ambos evitan el re-exec.
 - **Config validada** (`Config::validate` → exit 2): repo vacío, hostname explícitamente vacío, `keep == 0`, `jobs`/`cores == 0`. Un hostname no detectado (`None`) es válido aquí; el workflow lo convierte en `HostnameUnknown` antes de cualquier efecto.
 - **Declinar / EOF**: declinar el prompt imprime `Aborted.` y sale 0; un stdin cerrado **nunca** es un sí. Declinar el staging aborta antes del rebuild.
