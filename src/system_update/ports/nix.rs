@@ -27,6 +27,6 @@ pub(crate) trait Nix {
     fn prune(&self, keep: u8) -> Result<(), Error>;
     /// Free unreferenced store paths.
     fn collect_garbage(&self) -> Result<(), Error>;
-    /// Raw `nix profile diff-closures` output.
+    /// Render the closure diff between the two newest system generations.
     fn diff_closures(&self) -> Result<String, Error>;
 }

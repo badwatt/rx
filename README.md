@@ -7,8 +7,8 @@
 [![Release](https://img.shields.io/github/v/release/badwatt/rx?style=flat-square)](https://github.com/badwatt/rx/releases/latest)
 [![CI](https://github.com/badwatt/rx/actions/workflows/ci.yml/badge.svg)](https://github.com/badwatt/rx/actions/workflows/ci.yml)
 [![Coverage](https://img.shields.io/badge/coverage-100%25-3FB950?style=flat-square)](https://github.com/badwatt/rx/actions/workflows/ci.yml)
-[![Dependency](https://img.shields.io/badge/dependency-ROM%20embedded-58A6FF?style=flat-square)](Cargo.toml)
-[![License](https://img.shields.io/badge/license-EUPL--1.2-blue?style=flat-square)](LICENSE)
+[![Dependency](https://img.shields.io/badge/dependency-ROM%20%2B%20dix%20embedded-58A6FF?style=flat-square)](Cargo.toml)
+[![License](https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square)](LICENSE)
 
 </div>
 
@@ -128,7 +128,7 @@ over `--update`/`--diff`, so the summary always matches what runs.
 | **Stage** | `git -C <repo> status --porcelain`, then `git add .` after a prompt | default |
 | **Rebuild** | `nixos-rebuild switch --log-format internal-json --flake <repo>#<host>` (ROM renders stderr) | default |
 | **Cleanup** | `nix-env --delete-generations +N`, then `nix store gc` | default |
-| **Diff** | `nix profile diff-closures` | `--diff` / `--only diff` |
+| **Diff** | closure diff of the two newest system generations, computed in-process with `dix` | `--diff` / `--only diff` |
 
 `--update-command` replaces the flake step with your own command (`tack update`,
 for example): it runs at the repository root, split on whitespace with no shell,
@@ -255,6 +255,7 @@ tests/integration.rs     the real binary, side-effect free
   and the single top-level error go to stderr, printed once.
 - **Fail-fast.** Every step checks its exit status; a failed rebuild never runs
   the cleanup.
-- **No shell.** Every command runs via argv; the diff is filtered in Rust.
+- **No shell.** Every command runs via argv; the closure diff reads the store
+  database through `dix` instead of parsing command output.
 
-Licensed under EUPL-1.2 — see [LICENSE](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.md).
+Licensed under GPL-3.0 — see [LICENSE](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.md).

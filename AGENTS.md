@@ -1,6 +1,6 @@
 # rx
 
-**rx** — CLI mínimo para actualizar NixOS desde tu repo de dotfiles: `git pull`, `nix flake update`, stage de los cambios, `nixos-rebuild switch`, limpieza de generaciones y diff de closures. Dependencias Rust permitidas: `rom` (EUPL-1.2), integrada para monitorizar el rebuild sin binario externo. Pensado para un único usuario en su máquina.
+**rx** — CLI mínimo para actualizar NixOS desde tu repo de dotfiles: `git pull`, `nix flake update`, stage de los cambios, `nixos-rebuild switch`, limpieza de generaciones y diff de closures. Dependencias Rust permitidas: `rom` (EUPL-1.2), integrada para monitorizar el rebuild sin binario externo, y `dix` (GPL-3.0-only), integrada para calcular el diff de closures; `yansi` solo para que dix respete la paleta. Pensado para un único usuario en su máquina.
 
 > ⚠️ **Usa las skills de Rust: obligatorio, sin excepciones.** Antes de escribir, revisar, refactorizar o portar código, carga las skills de Rust disponibles (descúbrelas si hace falta). Si hay varias, aplica la que corresponda; si dudas, todas. Código que contradiga una skill de Rust está mal aunque compile.
 
@@ -120,7 +120,7 @@ tests/integration.rs       binario real, sin efectos
 - La versión de Rust sale de `rust-toolchain.toml` vía `rust-overlay` (`rust-bin.fromRustupToolchainFile`), para el shell **y** para el paquete; nixpkgs va por detrás de un release estable.
 - Salidas que deben seguir funcionando: `nix build`, `nix develop`, `nix flake check`, y los cross builds en `legacyPackages.<system>.cross.<target>`.
 - `checks.<system>.default` refleja el paquete, así `nix flake check` construye algo real (no re-declara fmt/clippy/test: eso lo corre el CI).
-- El paquete instala `rx.1` y las completions generadas por el propio binario, así no divergen del parser; `rom` va enlazada en el binario. `LICENSE` y `Cargo.toml` reflejan EUPL-1.2, la licencia de ROM.
+- El paquete instala `rx.1` y las completions generadas por el propio binario, así no divergen del parser; `rom` va enlazada en el binario. `LICENSE` y `Cargo.toml` reflejan GPL-3.0-only: es la licencia de `dix`, que se enlaza en el binario; `rom` sigue siendo EUPL-1.2 y se conserva su aviso.
 - Uso diario: `nix develop` (o `direnv` + `use flake`). Un comando suelto: `nix develop -c <cmd>`.
 - `flake.lock` se commitea. Actualizar es una decisión explícita (`nix flake update`) revisando el diff de inputs.
 - La versión de Rust la fija `rust-toolchain.toml` dentro del shell; ⛔ `rustup default` global.

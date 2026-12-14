@@ -3,12 +3,18 @@ name = "rx"
 version = "26.12.0"
 edition = "2024"
 description = "A minimal CLI to pull, stage, rebuild and clean up your NixOS system"
-license = "EUPL-1.2"
+license = "GPL-3.0-only"
 repository = "https://github.com/badwatt/rx"
 readme = "README.md"
 
 [dependencies]
+dix = { version = "3.0.0", default-features = false, features = ["store"] }
+# Feature unification: `dix` pulls `rusqlite` itself, and `bundled` makes it
+# compile SQLite into the binary, so the package and the musl cross builds need
+# no system SQLite.
+rusqlite = { version = "0.40", features = ["bundled"] }
 rom = { version = "0.6.2", default-features = false }
+yansi = "1.0.1"
 
 [lints.rust]
 unsafe_code = "forbid"

@@ -43,6 +43,7 @@ fn main() {
     let mut err = stderr();
     let color = cli::parse::color_arg(&args);
     let (out_palette, err_palette) = palettes(color);
+    sync_diff_colors(out_palette);
     if let Err(e) = run(&args, &mut out, &mut err, out_palette) {
         report_error(&mut err, err_palette, &e);
         std::process::exit(exit_code_for(&e));
@@ -57,6 +58,14 @@ fn utf8_args(args: Vec<std::ffi::OsString>) -> Result<Vec<String>, std::ffi::OsS
     args.into_iter()
         .map(std::ffi::OsString::into_string)
         .collect()
+}
+
+/// Hand dix the colour decision rx already made.
+///
+/// dix renders its report through yansi, which styles output whenever the OS
+/// supports ANSI and would otherwise colour a piped stdout.
+fn sync_diff_colors(palette: Palette) {
+    yansi::whenever(yansi::Condition::cached(palette.is_color()));
 }
 
 /// Parse the arguments and dispatch to help/version or the update workflow.
