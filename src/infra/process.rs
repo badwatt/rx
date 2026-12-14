@@ -999,7 +999,7 @@ mod tests {
             }
             "partial" => "printf 'partial prompt> ' >&2; sleep 1; printf 'child-done\\n' >&2",
             "stdin" => {
-                "printf '@nix {\\\"action\\\":\\\"msg\\\",\\\"level\\\":3,\\\"msg\\\":\\\"prompt\\\"}\\npartial prompt> ' >&2; IFS= read -r answer; printf 'child-done\\n' >&2"
+                "printf '@nix {\"action\":\"msg\",\"level\":3,\"msg\":\"prompt\"}\\npartial prompt> ' >&2; IFS= read -r answer; printf 'child-done\\n' >&2"
             }
             _ => {
                 r#"printf '%s\n' 'plain passthrough' '@nix {"action":"msg","level":3,"msg":"from child"}' >&2"#
@@ -1188,13 +1188,11 @@ mod tests {
             .windows(b"partial prompt> ".len())
             .any(|window| window == b"partial prompt> ")
         {
-            match receiver.recv_timeout(Duration::from_secs(5)) {
-                Ok(chunk) => transcript.extend(chunk),
-                Err(error) => panic!(
-                    "partial stderr visible while child waits for stdin: {error}: {}",
-                    String::from_utf8_lossy(&transcript)
-                ),
-            }
+            transcript.extend(
+                receiver
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("partial stderr visible while child waits for stdin"),
+            );
         }
         assert!(matches!(
             receiver.recv_timeout(Duration::from_millis(250)),
