@@ -52,6 +52,18 @@ ones that only changed in amount or by a negligible size.
 .BR \-y ", " \-\-yes
 Assume yes for every prompt.
 .TP
+.B \-\-install\-bootloader
+Install the bootloader during the boot activation. Off by default, as in
+\fBnh\fR: a switch leaves the bootloader alone unless you ask.
+.TP
+.B \-\-no\-systemd\-run
+Run the activation directly instead of inside a transient \fBsystemd-run\fR
+unit. The unit is what keeps a dropped session from killing activation.
+.TP
+.B \-\-continue\-on\-activation\-failure
+Add the generation to the bootloader even when activation fails. Without it a
+failed activation aborts before the bootloader step.
+.TP
 .BI \-\-only " " \fISTEPS\fR
 Run only the listed comma-separated steps: \fBpull\fR, \fBflake\fR,
 \fBstage\fR, \fBrebuild\fR, \fBcleanup\fR, \fBdiff\fR. \fBupdate\fR is accepted

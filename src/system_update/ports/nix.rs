@@ -1,4 +1,4 @@
-use crate::domain::config::BuildOptions;
+use crate::domain::config::RebuildOptions;
 use crate::domain::error::Error;
 
 /// Driven port: Nix / NixOS operations.
@@ -15,7 +15,7 @@ pub(crate) trait Nix {
         &self,
         repo: &str,
         hostname: &str,
-        options: BuildOptions,
+        options: RebuildOptions,
         rom: bool,
     ) -> Result<(), Error>;
     /// Whether the next elevated command will ask for a sudo password.

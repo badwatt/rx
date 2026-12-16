@@ -17,7 +17,11 @@ pub(crate) fn print_help(writer: &mut dyn Write) -> Result<(), Error> {
     ansi::write_flush(
         writer,
         "\n*****************************************************\n RX - A simple CLI tool to update your NixOS system\n*****************************************************\n-r, --repo        : set repo path (default is $HOME/.dotfiles)\n-n, --hostname    : set hostname (default is OS hostname)\n-k, --keep        : set generations to keep (default is 10)\n-j, --jobs        : cap Nix max-jobs for the rebuild\n-c, --cores       : cap Nix cores for the rebuild\n-u, --update      : set update to true (default is false)\n    --update-command : replace `nix flake update` (run at the repo root)\n-d, --diff        : set diff to true, or --diff=full to show every package
-                    (default is false)\n-y, --yes         : assume yes for all prompts (default is false)\n    --only        : run only these steps (pull,flake,stage,rebuild,cleanup,diff)\n    --dry-run     : print commands without executing them\n    --rom         : render rebuild logs with embedded ROM (true/false,\n                    default: true)\n    --color       : force color on/off (true/false, default: $COLOR or TTY)\n    --completions : print shell completions (bash,zsh,fish)\n-h, --help        : Display this help message\n-v, --version     : Display the current version\n\n",
+                    (default is false)\n-y, --yes         : assume yes for all prompts (default is false)
+    --install-bootloader : install the bootloader during activation
+    --no-systemd-run : activate without a transient systemd unit
+    --continue-on-activation-failure : add the generation even if activation
+                    fails\n    --only        : run only these steps (pull,flake,stage,rebuild,cleanup,diff)\n    --dry-run     : print commands without executing them\n    --rom         : render rebuild logs with embedded ROM (true/false,\n                    default: true)\n    --color       : force color on/off (true/false, default: $COLOR or TTY)\n    --completions : print shell completions (bash,zsh,fish)\n-h, --help        : Display this help message\n-v, --version     : Display the current version\n\n",
     )?;
     Ok(())
 }

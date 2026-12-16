@@ -1,7 +1,9 @@
 //! Argv builders for the nix commands; pure, so they are tested without
 //! spawning anything.
 
-use super::{BuildOptions, RebuildFlavor};
+use super::RebuildFlavor;
+
+use crate::domain::config::RebuildOptions;
 
 /// Capability probe for the installed `nixos-rebuild`.
 ///
@@ -47,7 +49,7 @@ pub(super) fn cmd_rebuild(
     repo: &str,
     hostname: &str,
     flavor: RebuildFlavor,
-    options: BuildOptions,
+    options: RebuildOptions,
     rom: bool,
 ) -> Vec<String> {
     let flake = format!("{repo}#{hostname}");
@@ -151,7 +153,7 @@ mod tests {
                 "/repo",
                 "host",
                 RebuildFlavor::Ng,
-                BuildOptions::default(),
+                RebuildOptions::default(),
                 true
             ),
             vec![
@@ -175,7 +177,7 @@ mod tests {
                 "/repo",
                 "host",
                 RebuildFlavor::Classic,
-                BuildOptions::default(),
+                RebuildOptions::default(),
                 false
             ),
             vec![
@@ -192,9 +194,10 @@ mod tests {
 
     #[test]
     fn cmd_rebuild_appends_parallelism_caps() {
-        let options = BuildOptions {
+        let options = RebuildOptions {
             jobs: Some(2),
             cores: Some(4),
+            ..RebuildOptions::default()
         };
         let cmd = cmd_rebuild("/repo", "host", RebuildFlavor::Ng, options, true);
         assert_eq!(
@@ -361,7 +364,7 @@ mod tests {
         let runner = StubRunner::new();
         assert!(
             NixCli::new(&runner)
-                .rebuild("/repo", "host", BuildOptions::default(), false)
+                .rebuild("/repo", "host", RebuildOptions::default(), false)
                 .is_ok()
         );
     }
@@ -376,7 +379,7 @@ mod tests {
         });
         assert!(
             NixCli::new(&runner)
-                .rebuild("/repo", "host", BuildOptions::default(), false)
+                .rebuild("/repo", "host", RebuildOptions::default(), false)
                 .is_ok()
         );
         let joined = seen.borrow().join(" ");
@@ -396,7 +399,7 @@ mod tests {
             });
         assert!(
             NixCli::new(&runner)
-                .rebuild("/repo", "host", BuildOptions::default(), false)
+                .rebuild("/repo", "host", RebuildOptions::default(), false)
                 .is_ok()
         );
         let joined = seen.borrow().join(" ");
@@ -409,7 +412,7 @@ mod tests {
         let runner = StubRunner::new().with_probe(|_| Err(Error::Io(std::io::Error::other("x"))));
         assert!(
             NixCli::new(&runner)
-                .rebuild("/repo", "host", BuildOptions::default(), false)
+                .rebuild("/repo", "host", RebuildOptions::default(), false)
                 .is_ok()
         );
     }
@@ -424,7 +427,7 @@ mod tests {
         });
         assert!(
             NixCli::new(&runner)
-                .rebuild("/repo", "host", BuildOptions::default(), true)
+                .rebuild("/repo", "host", RebuildOptions::default(), true)
                 .is_ok()
         );
         assert!(seen.borrow().iter().any(|arg| arg == "--log-format"));
@@ -440,7 +443,7 @@ mod tests {
         });
         assert!(
             NixCli::new(&runner)
-                .rebuild("/repo", "host", BuildOptions::default(), false)
+                .rebuild("/repo", "host", RebuildOptions::default(), false)
                 .is_ok()
         );
         assert!(!seen.borrow().iter().any(|arg| arg == "--log-format"));
@@ -451,7 +454,7 @@ mod tests {
         let runner = StubRunner::new()
             .with_capture_monitored(|_| Err(Error::Io(std::io::Error::other("x"))));
         let err = NixCli::new(&runner)
-            .rebuild("/repo", "host", BuildOptions::default(), true)
+            .rebuild("/repo", "host", RebuildOptions::default(), true)
             .expect_err("run error");
         assert!(err.to_string().contains("IO error"));
     }
@@ -460,7 +463,7 @@ mod tests {
     fn rebuild_errs_on_nonzero() {
         let runner = StubRunner::new().with_run(|_| Ok(1));
         let err = NixCli::new(&runner)
-            .rebuild("/repo", "host", BuildOptions::default(), false)
+            .rebuild("/repo", "host", RebuildOptions::default(), false)
             .expect_err("rebuild failure");
         assert_eq!(err.to_string(), "NixOS rebuild failed");
     }
@@ -469,7 +472,7 @@ mod tests {
     fn rebuild_propagates_run_error() {
         let runner = StubRunner::new().with_run(|_| Err(Error::Io(std::io::Error::other("x"))));
         let err = NixCli::new(&runner)
-            .rebuild("/repo", "host", BuildOptions::default(), false)
+            .rebuild("/repo", "host", RebuildOptions::default(), false)
             .expect_err("run error");
         assert!(err.to_string().contains("IO error"));
     }

@@ -8,13 +8,31 @@ pub(crate) const DEFAULT_REPO: &str = "~/.dotfiles";
 /// Default number of generations to keep during cleanup.
 pub(crate) const DEFAULT_KEEP: u8 = 10;
 
-/// Parallelism caps passed to `nixos-rebuild`.
+/// Behaviour switches for one rebuild.
+///
+/// A parsed record of flags, not a value type: one field per knob.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "RebuildOptions is the parsed CLI record: one field per flag"
+)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct BuildOptions {
+pub(crate) struct RebuildOptions {
     /// `--max-jobs` value.
     pub(crate) jobs: Option<u16>,
     /// `--cores` value.
     pub(crate) cores: Option<u16>,
+    /// Render the build log with the embedded ROM monitor.
+    pub(crate) rom: bool,
+    /// Show the closure diff between the built and the running system.
+    pub(crate) diff: bool,
+    /// Show the packages that diff hides by default.
+    pub(crate) diff_full: bool,
+    /// Install the bootloader during the boot activation.
+    pub(crate) install_bootloader: bool,
+    /// Run activation inside a transient `systemd-run` unit.
+    pub(crate) systemd_run: bool,
+    /// Add the generation to the bootloader even when activation fails.
+    pub(crate) continue_on_activation_failure: bool,
 }
 
 /// Which steps a run performs.
@@ -79,6 +97,12 @@ pub(crate) struct Config {
     pub(crate) rom: bool,
     /// `--diff=full`: list the packages the diff hides by default.
     pub(crate) diff_full: bool,
+    /// `--install-bootloader`: install it during the boot activation.
+    pub(crate) install_bootloader: bool,
+    /// `--no-systemd-run`: activate without a transient systemd unit.
+    pub(crate) no_systemd_run: bool,
+    /// `--continue-on-activation-failure`: still add the generation.
+    pub(crate) continue_on_activation_failure: bool,
     /// `--max-jobs` cap for the rebuild.
     pub(crate) jobs: Option<u16>,
     /// `--cores` cap for the rebuild.
@@ -188,10 +212,16 @@ impl Config {
     }
 
     /// Parallelism caps for the rebuild step.
-    pub(crate) fn build_options(&self) -> BuildOptions {
-        BuildOptions {
+    pub(crate) fn rebuild_options(&self) -> RebuildOptions {
+        RebuildOptions {
             jobs: self.jobs,
             cores: self.cores,
+            rom: self.rom,
+            diff: self.diff(),
+            diff_full: self.diff_full,
+            install_bootloader: self.install_bootloader,
+            systemd_run: !self.no_systemd_run,
+            continue_on_activation_failure: self.continue_on_activation_failure,
         }
     }
 }
@@ -213,6 +243,9 @@ mod tests {
             dry_run: false,
             rom: true,
             diff_full: false,
+            install_bootloader: false,
+            no_systemd_run: false,
+            continue_on_activation_failure: false,
 
             jobs: None,
             cores: None,
@@ -365,18 +398,22 @@ mod tests {
     }
 
     #[test]
-    fn build_options_mirror_jobs_and_cores() {
+    fn rebuild_options_mirror_the_config() {
         let config = Config {
             jobs: Some(2),
             cores: Some(4),
+            install_bootloader: true,
+            no_systemd_run: true,
+            continue_on_activation_failure: true,
             ..sample()
         };
-        assert_eq!(
-            config.build_options(),
-            BuildOptions {
-                jobs: Some(2),
-                cores: Some(4)
-            }
-        );
+        let options = config.rebuild_options();
+        assert_eq!(options.jobs, Some(2));
+        assert_eq!(options.cores, Some(4));
+        assert_eq!(options.rom, config.rom);
+        assert_eq!(options.diff, config.diff());
+        assert!(options.install_bootloader);
+        assert!(!options.systemd_run);
+        assert!(options.continue_on_activation_failure);
     }
 }

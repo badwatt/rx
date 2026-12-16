@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use super::*;
-use crate::domain::config::{BuildOptions, Pipeline, Step};
+use crate::domain::config::{Pipeline, RebuildOptions, Step};
 // ------------------------------------------------------------------
 // Named defaults (shared, so their branches merge across tests)
 // ------------------------------------------------------------------
@@ -43,7 +43,7 @@ fn ok_update(_: &str, _: Option<&[String]>) -> Result<(), Error> {
     clippy::unnecessary_wraps,
     reason = "mock must match the port trait signature"
 )]
-fn ok_rebuild(_: &str, _: &str, _: BuildOptions, _: bool) -> Result<(), Error> {
+fn ok_rebuild(_: &str, _: &str, _: RebuildOptions, _: bool) -> Result<(), Error> {
     Ok(())
 }
 
@@ -83,7 +83,7 @@ fn pull_errs(_: &str) -> Result<(), Error> {
     Err(Error::GitPullFailed)
 }
 
-fn rebuild_errs(_: &str, _: &str, _: BuildOptions, _: bool) -> Result<(), Error> {
+fn rebuild_errs(_: &str, _: &str, _: RebuildOptions, _: bool) -> Result<(), Error> {
     Err(Error::RebuildFailed)
 }
 
@@ -129,7 +129,7 @@ impl Default for MockRepo {
     }
 }
 
-type RebuildFn = Box<dyn Fn(&str, &str, BuildOptions, bool) -> Result<(), Error>>;
+type RebuildFn = Box<dyn Fn(&str, &str, RebuildOptions, bool) -> Result<(), Error>>;
 type PendingFn = Box<dyn Fn() -> Result<bool, Error>>;
 type RefreshFn = Box<dyn Fn() -> Result<(), Error>>;
 type PruneFn = Box<dyn Fn(u8) -> Result<(), Error>>;
@@ -154,7 +154,7 @@ impl Nix for MockNix {
         &self,
         repo: &str,
         hostname: &str,
-        options: BuildOptions,
+        options: RebuildOptions,
         rom: bool,
     ) -> Result<(), Error> {
         (self.rebuild)(repo, hostname, options, rom)
@@ -261,6 +261,9 @@ fn default_config() -> Config {
         dry_run: false,
         rom: true,
         diff_full: false,
+        install_bootloader: false,
+        no_systemd_run: false,
+        continue_on_activation_failure: false,
 
         jobs: None,
         cores: None,
@@ -652,6 +655,9 @@ fn run_rebuild_pipes_through_rom_when_configured() {
     let config = Config {
         rom: true,
         diff_full: false,
+        install_bootloader: false,
+        no_systemd_run: false,
+        continue_on_activation_failure: false,
 
         ..default_config()
     };

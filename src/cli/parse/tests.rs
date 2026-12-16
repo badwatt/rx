@@ -333,6 +333,39 @@ fn parse_update_long_sets_update() {
 }
 
 #[test]
+fn parse_install_bootloader_sets_the_flag() {
+    let mut buf = Vec::new();
+    let mut expected = default_config();
+    expected.install_bootloader = true;
+    assert_eq!(
+        parse(&args(&["rx", "--install-bootloader"]), &mut buf),
+        Intent::Run(expected)
+    );
+}
+
+#[test]
+fn parse_no_systemd_run_sets_the_flag() {
+    let mut buf = Vec::new();
+    let mut expected = default_config();
+    expected.no_systemd_run = true;
+    assert_eq!(
+        parse(&args(&["rx", "--no-systemd-run"]), &mut buf),
+        Intent::Run(expected)
+    );
+}
+
+#[test]
+fn parse_continue_on_activation_failure_sets_the_flag() {
+    let mut buf = Vec::new();
+    let mut expected = default_config();
+    expected.continue_on_activation_failure = true;
+    assert_eq!(
+        parse(&args(&["rx", "--continue-on-activation-failure"]), &mut buf),
+        Intent::Run(expected)
+    );
+}
+
+#[test]
 fn parse_diff_long_sets_diff() {
     let mut buf = Vec::new();
     let mut expected = default_config();

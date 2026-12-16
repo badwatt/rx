@@ -1,4 +1,4 @@
-use crate::domain::config::BuildOptions;
+use crate::domain::config::RebuildOptions;
 use crate::domain::error::Error;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -102,7 +102,7 @@ impl Nix for NixCli<'_> {
         &self,
         repo: &str,
         hostname: &str,
-        options: BuildOptions,
+        options: RebuildOptions,
         rom: bool,
     ) -> Result<(), Error> {
         let flavor = self.detect_flavor();
