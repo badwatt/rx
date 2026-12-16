@@ -58,6 +58,12 @@ impl Pipeline {
 }
 
 /// Parsed CLI configuration.
+///
+/// One field per flag: a parsed record, not a value type.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "Config is the parsed CLI record: one field per flag"
+)]
 #[derive(Debug, PartialEq, Clone)]
 pub(crate) struct Config {
     pub(crate) repo: String,
@@ -71,6 +77,8 @@ pub(crate) struct Config {
     pub(crate) dry_run: bool,
     /// Render rebuild logs with the embedded ROM monitor.
     pub(crate) rom: bool,
+    /// `--diff=full`: list the packages the diff hides by default.
+    pub(crate) diff_full: bool,
     /// `--max-jobs` cap for the rebuild.
     pub(crate) jobs: Option<u16>,
     /// `--cores` cap for the rebuild.
@@ -137,6 +145,11 @@ impl Config {
         self.pipeline.diff()
     }
 
+    /// Whether the closure diff lists the packages it hides by default.
+    pub(crate) fn diff_full(&self) -> bool {
+        self.diff_full
+    }
+
     /// The explicit `--only` list, or `None` for the default pipeline.
     pub(crate) fn only(&self) -> Option<&[Step]> {
         match &self.pipeline {
@@ -157,6 +170,11 @@ impl Config {
         if let Pipeline::Default { diff, .. } = &mut self.pipeline {
             *diff = on;
         }
+    }
+
+    /// `--diff=full`: show the packages the diff hides by default.
+    pub(crate) fn set_diff_full(&mut self, on: bool) {
+        self.diff_full = on;
     }
 
     /// `--update-command`: replace `nix flake update`.
@@ -194,6 +212,8 @@ mod tests {
             yes: false,
             dry_run: false,
             rom: true,
+            diff_full: false,
+
             jobs: None,
             cores: None,
             update_command: None,

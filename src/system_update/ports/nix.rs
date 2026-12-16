@@ -28,5 +28,7 @@ pub(crate) trait Nix {
     /// Free unreferenced store paths.
     fn collect_garbage(&self) -> Result<(), Error>;
     /// Render the closure diff between the two newest system generations.
-    fn diff_closures(&self) -> Result<String, Error>;
+    ///
+    /// `full` also lists the packages `dix` hides by default.
+    fn diff_closures(&self, full: bool) -> Result<String, Error>;
 }

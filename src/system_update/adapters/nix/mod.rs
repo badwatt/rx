@@ -140,13 +140,14 @@ impl Nix for NixCli<'_> {
         ensure_success(status, Error::CleanupFailed)
     }
 
-    fn diff_closures(&self) -> Result<String, Error> {
+    fn diff_closures(&self, full: bool) -> Result<String, Error> {
         if self.runner.is_dry_run() {
             // The diff runs in-process, so there is no argv to echo.
+            let mode = if full { "--diff=full" } else { "--diff" };
             return Ok(format!(
-                "$ dix diff (two newest generations in {PROFILES_DIR})"
+                "$ dix diff {mode} (two newest generations in {PROFILES_DIR})"
             ));
         }
-        diff::closure_diff(&self.profiles)
+        diff::closure_diff(&self.profiles, full)
     }
 }

@@ -16,6 +16,8 @@ pub(crate) fn default_config() -> Config {
         yes: false,
         dry_run: false,
         rom: true,
+        diff_full: false,
+
         jobs: None,
         cores: None,
         update_command: None,
