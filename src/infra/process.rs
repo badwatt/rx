@@ -181,7 +181,9 @@ fn capture_monitored_with_services(
         .take()
         .expect("the child stdout is piped above");
     let status = run_live_monitored_child(&mut child, Box::new(child_stderr), &mut renderer)?;
-    Ok((status, drain_stdout(&mut child_stdout)?))
+    // The child has exited, so its stdout pipe can only report EOF.
+    let stdout = drain_stdout(&mut child_stdout).expect("the child stdout is drained after exit");
+    Ok((status, stdout))
 }
 
 fn run_live_monitored_child(
@@ -1323,6 +1325,20 @@ mod tests {
             let result = result.expect("monitor with completed child");
             assert_eq!(result.failed, mode != "io-default", "{mode}");
         }
+    }
+
+    #[test]
+    fn drain_stdout_reads_the_child_output() {
+        let mut reader: &[u8] = b"/nix/store/hash-system\n";
+        assert_eq!(
+            drain_stdout(&mut reader).expect("drain"),
+            "/nix/store/hash-system\n"
+        );
+    }
+
+    #[test]
+    fn drain_stdout_propagates_read_errors() {
+        assert!(drain_stdout(&mut FailingReader).is_err());
     }
 
     #[test]
