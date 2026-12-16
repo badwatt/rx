@@ -108,7 +108,7 @@ impl Nix for NixCli<'_> {
         let flavor = self.detect_flavor();
         let command = cmd_rebuild(repo, hostname, flavor, options, rom);
         let status = if rom {
-            self.runner.run_monitored(&command)?
+            self.runner.capture_monitored(&command)?.0
         } else {
             self.runner.run(&command)?
         };

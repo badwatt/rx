@@ -32,9 +32,9 @@ impl CommandRunner for DryRunRunner<'_> {
         Ok(0)
     }
 
-    fn run_monitored(&self, cmd: &[String]) -> Result<i32, Error> {
+    fn capture_monitored(&self, cmd: &[String]) -> Result<(i32, String), Error> {
         echo(cmd, None);
-        Ok(0)
+        Ok((0, String::new()))
     }
 
     fn run_with_env(&self, cmd: &[String], var: &str, value: &str) -> Result<i32, Error> {
@@ -251,12 +251,13 @@ mod tests {
     }
 
     #[test]
-    fn dry_run_runner_run_monitored_does_not_panic() {
+    fn dry_run_runner_capture_monitored_does_not_panic() {
         let probes = StubRunner::new();
         assert_eq!(
             DryRunRunner::new(&probes)
-                .run_monitored(&["nixos-rebuild".into()])
-                .expect("run monitored"),
+                .capture_monitored(&["nixos-rebuild".into()])
+                .expect("capture monitored")
+                .0,
             0
         );
     }
