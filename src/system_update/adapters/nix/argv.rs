@@ -418,9 +418,9 @@ mod tests {
     fn rebuild_uses_embedded_rom_when_enabled() {
         let seen = Rc::new(RefCell::new(Vec::new()));
         let recorder = Rc::clone(&seen);
-        let runner = StubRunner::new().with_run_monitored(move |cmd| {
+        let runner = StubRunner::new().with_capture_monitored(move |cmd| {
             recorder.borrow_mut().extend_from_slice(cmd);
-            Ok(0)
+            Ok((0, String::new()))
         });
         assert!(
             NixCli::new(&runner)
@@ -448,8 +448,8 @@ mod tests {
 
     #[test]
     fn rebuild_rom_runner_error_propagates() {
-        let runner =
-            StubRunner::new().with_run_monitored(|_| Err(Error::Io(std::io::Error::other("x"))));
+        let runner = StubRunner::new()
+            .with_capture_monitored(|_| Err(Error::Io(std::io::Error::other("x"))));
         let err = NixCli::new(&runner)
             .rebuild("/repo", "host", BuildOptions::default(), true)
             .expect_err("run error");

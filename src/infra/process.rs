@@ -60,8 +60,8 @@ impl CommandRunner for ProcessRunner {
         run_cmd_in(dir, cmd)
     }
 
-    fn run_monitored(&self, cmd: &[String]) -> Result<i32, Error> {
-        run_monitored_cmd(cmd)
+    fn capture_monitored(&self, cmd: &[String]) -> Result<(i32, String), Error> {
+        capture_monitored_cmd(cmd)
     }
 
     fn run_with_env(&self, cmd: &[String], var: &str, value: &str) -> Result<i32, Error> {
@@ -136,15 +136,25 @@ fn enabled_monitor_services(
 fn rom_log_path() -> Option<std::ffi::OsString> {
     std::env::var_os("NH_ROM_LOG")
 }
-/// Run `cmd` with stderr parsed by ROM while stdin/stdout remain inherited.
-pub(crate) fn run_monitored_cmd(cmd: &[String]) -> Result<i32, Error> {
-    run_monitored_cmd_with_services(cmd, live_monitor_services(!cfg!(test)))
+/// Run `cmd` with stderr parsed by ROM, capturing its stdout.
+///
+/// `nix build --print-out-paths` reports the built path on stdout while the
+/// build log goes through the monitor on stderr, so both are needed.
+pub(crate) fn capture_monitored_cmd(cmd: &[String]) -> Result<(i32, String), Error> {
+    capture_monitored_with_services(cmd, live_monitor_services(!cfg!(test)))
 }
 
-fn run_monitored_cmd_with_services(
+/// Read a child's stdout, which stays small: out paths fit a pipe.
+fn drain_stdout(reader: &mut dyn Read) -> Result<String, Error> {
+    let mut buffer = Vec::new();
+    reader.read_to_end(&mut buffer).map_err(Error::Io)?;
+    Ok(String::from_utf8_lossy(&buffer).into_owned())
+}
+
+fn capture_monitored_with_services(
     cmd: &[String],
     services: io::Result<(Option<BuildReportCache>, Option<std::ffi::OsString>)>,
-) -> Result<i32, Error> {
+) -> Result<(i32, String), Error> {
     let (history, log_path) = services.map_err(Error::Io)?;
     let settings = live_terminal_settings(
         rom::terminal::is_live(),
@@ -158,7 +168,7 @@ fn run_monitored_cmd_with_services(
     let mut child = Command::new(program(cmd)?)
         .args(&cmd[1..])
         .stdin(Stdio::inherit())
-        .stdout(Stdio::inherit())
+        .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(Error::Io)?;
@@ -166,7 +176,14 @@ fn run_monitored_cmd_with_services(
         .stderr
         .take()
         .expect("the child stderr is piped above");
-    run_live_monitored_child(&mut child, Box::new(child_stderr), &mut renderer)
+    let mut child_stdout = child
+        .stdout
+        .take()
+        .expect("the child stdout is piped above");
+    let status = run_live_monitored_child(&mut child, Box::new(child_stderr), &mut renderer)?;
+    // The child has exited, so its stdout pipe can only report EOF.
+    let stdout = drain_stdout(&mut child_stdout).expect("the child stdout is drained after exit");
+    Ok((status, stdout))
 }
 
 fn run_live_monitored_child(
@@ -788,7 +805,7 @@ mod tests {
         assert_eq!(log_path.is_some(), rom_log_path().is_some());
         assert!(enabled_monitor_services(Err(io::Error::other("history path")), None).is_err());
         assert!(
-            run_monitored_cmd_with_services(&[], Err(io::Error::other("monitor services")),)
+            capture_monitored_with_services(&[], Err(io::Error::other("monitor services")),)
                 .is_err()
         );
     }
@@ -978,7 +995,7 @@ mod tests {
                     r#"printf '%s\n' '@nix {"action":"start","id":10,"level":3,"parent":0,"text":"building demo","type":105,"fields":["/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-demo.drv","",1,1]}' >&2; IFS= read -r answer; printf 'failure-diagnostic\n' >&2; exit 1"#,
                 ),
             ];
-            assert_eq!(run_monitored_cmd(&command).expect("failed child"), 1);
+            assert_eq!(capture_monitored_cmd(&command).expect("failed child").0, 1);
             io::stderr()
                 .write_all(b"child-failed\n")
                 .expect("write failure marker");
@@ -986,7 +1003,7 @@ mod tests {
         }
         if mode.starts_with("interrupt") {
             let command = interrupt_child_command(mode == "interrupt");
-            assert!(run_monitored_cmd(&command).is_ok());
+            assert!(capture_monitored_cmd(&command).is_ok());
             return;
         }
         if mode == "continuous" {
@@ -1011,7 +1028,12 @@ mod tests {
             String::from(script)
         };
         let command = [String::from("sh"), String::from("-c"), script];
-        assert_eq!(run_monitored_cmd(&command).expect("run monitored child"), 0);
+        assert_eq!(
+            capture_monitored_cmd(&command)
+                .expect("run monitored child")
+                .0,
+            0
+        );
     }
 
     #[cfg(target_os = "linux")]
@@ -1306,6 +1328,20 @@ mod tests {
     }
 
     #[test]
+    fn drain_stdout_reads_the_child_output() {
+        let mut reader: &[u8] = b"/nix/store/hash-system\n";
+        assert_eq!(
+            drain_stdout(&mut reader).expect("drain"),
+            "/nix/store/hash-system\n"
+        );
+    }
+
+    #[test]
+    fn drain_stdout_propagates_read_errors() {
+        assert!(drain_stdout(&mut FailingReader).is_err());
+    }
+
+    #[test]
     fn forward_chunks_stops_when_the_receiver_is_gone() {
         let (sender, receiver) = mpsc::sync_channel(READ_CHUNK_CAPACITY);
         drop(receiver);
@@ -1424,7 +1460,7 @@ mod tests {
     #[test]
     fn monitored_command_propagates_renderer_creation_errors() {
         let services = Ok((None, Some(std::env::temp_dir().into_os_string())));
-        assert!(run_monitored_cmd_with_services(&[String::from("true")], services).is_err());
+        assert!(capture_monitored_with_services(&[String::from("true")], services).is_err());
     }
 
     #[test]
@@ -1532,11 +1568,15 @@ mod tests {
     #[test]
     fn run_monitored_keeps_the_command_status() {
         assert_eq!(
-            run_monitored_cmd(&["true".into()]).expect("monitor true"),
+            capture_monitored_cmd(&["true".into()])
+                .expect("monitor true")
+                .0,
             0
         );
         assert_eq!(
-            run_monitored_cmd(&["false".into()]).expect("monitor false"),
+            capture_monitored_cmd(&["false".into()])
+                .expect("monitor false")
+                .0,
             1
         );
     }
@@ -1555,7 +1595,7 @@ mod tests {
             ),
         ];
         let started = Instant::now();
-        assert!(run_monitored_cmd(&command).is_err());
+        assert!(capture_monitored_cmd(&command).is_err());
         let pid = std::fs::read_to_string(&pid_path)
             .expect("child writes its pid")
             .parse::<u32>()
@@ -1566,20 +1606,21 @@ mod tests {
     }
     #[test]
     fn run_monitored_empty_command_returns_error() {
-        assert!(run_monitored_cmd(&[]).is_err());
+        assert!(capture_monitored_cmd(&[]).is_err());
     }
 
     #[test]
     fn run_monitored_missing_command_returns_io_error() {
-        assert!(run_monitored_cmd(&["nonexistent_cmd_zxy".into()]).is_err());
+        assert!(capture_monitored_cmd(&["nonexistent_cmd_zxy".into()]).is_err());
     }
 
     #[test]
-    fn process_runner_run_monitored_returns_zero() {
+    fn process_runner_capture_monitored_returns_zero() {
         assert_eq!(
             ProcessRunner
-                .run_monitored(&["true".into()])
-                .expect("monitor true"),
+                .capture_monitored(&["true".into()])
+                .expect("capture monitored")
+                .0,
             0
         );
     }
@@ -1593,7 +1634,7 @@ mod tests {
                 "printf '%s\\n' '@nix {\"action\":\"msg\",\"level\":3,\"msg\":\"from child\"}' >&2",
             ),
         ];
-        assert_eq!(run_monitored_cmd(&cmd).expect("monitor message"), 0);
+        assert_eq!(capture_monitored_cmd(&cmd).expect("monitor message").0, 0);
     }
 
     #[test]
