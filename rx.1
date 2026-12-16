@@ -66,6 +66,14 @@ unit. The unit is what keeps a dropped session from killing activation.
 Add the generation to the bootloader even when activation fails. Without it a
 failed activation aborts before the bootloader step.
 .TP
+.B \-\-rollback
+Switch back to the previous generation and skip the update pipeline: nothing is
+pulled, staged or rebuilt. The profile is repointed and activated, and put back
+if the activation fails.
+.TP
+.BI \-\-rollback\-to " " \fIN\fR
+Switch back to generation \fIN\fR instead of the previous one.
+.TP
 .BI \-\-only " " \fISTEPS\fR
 Run only the listed comma-separated steps: \fBpull\fR, \fBflake\fR,
 \fBstage\fR, \fBrebuild\fR, \fBcleanup\fR, \fBdiff\fR. \fBupdate\fR is accepted

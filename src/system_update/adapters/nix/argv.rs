@@ -155,6 +155,17 @@ fn systemd_major(output: &str) -> Option<u32> {
         .ok()
 }
 
+/// `sudo ln -sfn <target> /nix/var/nix/profiles/system`.
+pub(super) fn cmd_link_profile(target: &str) -> Vec<String> {
+    vec![
+        String::from("sudo"),
+        String::from("ln"),
+        String::from("-sfn"),
+        String::from(target),
+        String::from(SYSTEM_PROFILE),
+    ]
+}
+
 /// `nix-env --profile /nix/var/nix/profiles/system --delete-generations +<keep>`
 pub(super) fn cmd_prune(keep: u8) -> Vec<String> {
     vec![
@@ -175,6 +186,7 @@ pub(super) fn cmd_collect_garbage() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::config::{RebuildOptions, Rollback};
     use crate::domain::error::Error;
     use crate::system_update::adapters::nix::{NixCli, refresh_sudo_ticket, spawn_keep_alive};
     use crate::system_update::ports::nix::Activation;
@@ -369,6 +381,116 @@ mod tests {
     #[test]
     fn cmd_systemd_run_version_argv() {
         assert_eq!(cmd_systemd_run_version(), vec!["systemd-run", "--version"]);
+    }
+
+    #[test]
+    fn rollback_links_the_profile_and_switches() {
+        let runner = StubRunner::new();
+        NixCli::new(&runner)
+            .rollback("/nix/store/x-system", RebuildOptions::default())
+            .expect("rollback");
+    }
+
+    #[test]
+    fn rollback_surfaces_a_link_error() {
+        let runner =
+            StubRunner::new().with_run(|cmd| Ok(i32::from(cmd.iter().any(|arg| arg == "ln"))));
+        assert_eq!(
+            NixCli::new(&runner)
+                .rollback("/nix/store/x-system", RebuildOptions::default())
+                .expect_err("link failure")
+                .to_string(),
+            "Failed to roll back the system"
+        );
+    }
+
+    #[test]
+    fn rollback_surfaces_a_link_run_error() {
+        let runner =
+            StubRunner::new().with_run(|cmd| Err(Error::Io(std::io::Error::other(cmd.join(" ")))));
+        assert!(
+            NixCli::new(&runner)
+                .rollback("/nix/store/x-system", RebuildOptions::default())
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn rollback_restores_the_profile_when_activation_fails() {
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let seen = Rc::clone(&calls);
+        let runner = StubRunner::new().with_run(move |cmd| {
+            seen.borrow_mut().push(cmd.join(" "));
+            Ok(i32::from(cmd.iter().any(|arg| arg == "switch")))
+        });
+        assert!(
+            NixCli::new(&runner)
+                .rollback("/nix/store/x-system", RebuildOptions::default())
+                .is_err()
+        );
+        let links = calls
+            .borrow()
+            .iter()
+            .filter(|call| call.contains("ln "))
+            .count();
+        assert_eq!(links, 2, "the profile link must be restored");
+    }
+
+    #[test]
+    fn rollback_skips_the_restore_without_a_previous_profile() {
+        let dir = std::env::temp_dir().join(format!("rx-rollback-restore-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create the profiles directory");
+        let runner =
+            StubRunner::new().with_run(|cmd| Ok(i32::from(cmd.iter().any(|arg| arg == "switch"))));
+        assert!(
+            NixCli::with_profiles(&runner, dir)
+                .rollback("/nix/store/x-system", RebuildOptions::default())
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn rollback_surfaces_an_activation_error() {
+        let runner = StubRunner::new().with_run(|cmd| {
+            if cmd.iter().any(|arg| arg == "switch") {
+                Err(Error::Io(std::io::Error::other("activation")))
+            } else {
+                Ok(0)
+            }
+        });
+        assert!(
+            NixCli::new(&runner)
+                .rollback("/nix/store/x-system", RebuildOptions::default())
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn rollback_target_reads_the_profiles_directory() {
+        let dir = crate::system_update::adapters::nix::diff::tests::profiles_dir(
+            "adapter-rollback",
+            &[1, 2],
+        );
+        let runner = StubRunner::new();
+        let target = NixCli::with_profiles(&runner, dir)
+            .rollback_target(Rollback::Previous)
+            .expect("previous generation");
+        assert!(target.ends_with("system-1-link"), "{target}");
+    }
+
+    #[test]
+    fn cmd_link_profile_argv() {
+        assert_eq!(
+            cmd_link_profile("/nix/var/nix/profiles/system-41-link"),
+            vec![
+                "sudo",
+                "ln",
+                "-sfn",
+                "/nix/var/nix/profiles/system-41-link",
+                "/nix/var/nix/profiles/system"
+            ]
+        );
     }
 
     #[test]

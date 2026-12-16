@@ -13,7 +13,7 @@ fn parse_no_args_yields_defaults() {
     let mut buf = Vec::new();
     assert_eq!(
         parse(&args(&["rx"]), &mut buf),
-        Intent::Run(default_config())
+        Intent::Run(Box::new(default_config()))
     );
 }
 
@@ -90,7 +90,7 @@ fn parse_j_flag_sets_jobs() {
     expected.jobs = Some(2);
     assert_eq!(
         parse(&args(&["rx", "-j", "2"]), &mut buf),
-        Intent::Run(expected)
+        Intent::Run(Box::new(expected))
     );
 }
 
@@ -101,7 +101,7 @@ fn parse_c_flag_sets_cores() {
     expected.cores = Some(4);
     assert_eq!(
         parse(&args(&["rx", "-c", "4"]), &mut buf),
-        Intent::Run(expected)
+        Intent::Run(Box::new(expected))
     );
 }
 
@@ -112,7 +112,7 @@ fn parse_jobs_long_sets_jobs() {
     expected.jobs = Some(3);
     assert_eq!(
         parse(&args(&["rx", "--jobs", "3"]), &mut buf),
-        Intent::Run(expected)
+        Intent::Run(Box::new(expected))
     );
 }
 
@@ -123,7 +123,7 @@ fn parse_cores_long_sets_cores() {
     expected.cores = Some(5);
     assert_eq!(
         parse(&args(&["rx", "--cores", "5"]), &mut buf),
-        Intent::Run(expected)
+        Intent::Run(Box::new(expected))
     );
 }
 
@@ -161,7 +161,7 @@ fn parse_r_with_value_sets_repo() {
     expected.repo = String::from("/path/to/repo");
     assert_eq!(
         parse(&args(&["rx", "-r", "/path/to/repo"]), &mut buf),
-        Intent::Run(expected)
+        Intent::Run(Box::new(expected))
     );
 }
 
@@ -172,7 +172,7 @@ fn parse_n_with_value_sets_hostname() {
     expected.hostname = Some(String::from("myhost"));
     assert_eq!(
         parse(&args(&["rx", "-n", "myhost"]), &mut buf),
-        Intent::Run(expected)
+        Intent::Run(Box::new(expected))
     );
 }
 
@@ -183,7 +183,7 @@ fn parse_k_with_value_sets_keep() {
     expected.keep = 5;
     assert_eq!(
         parse(&args(&["rx", "-k", "5"]), &mut buf),
-        Intent::Run(expected)
+        Intent::Run(Box::new(expected))
     );
 }
 
@@ -196,7 +196,10 @@ fn parse_d_flag_sets_diff() {
     let mut buf = Vec::new();
     let mut expected = default_config();
     expected.set_diff(true);
-    assert_eq!(parse(&args(&["rx", "-d"]), &mut buf), Intent::Run(expected));
+    assert_eq!(
+        parse(&args(&["rx", "-d"]), &mut buf),
+        Intent::Run(Box::new(expected))
+    );
 }
 
 #[test]
@@ -204,7 +207,10 @@ fn parse_u_flag_sets_update() {
     let mut buf = Vec::new();
     let mut expected = default_config();
     expected.set_update(true);
-    assert_eq!(parse(&args(&["rx", "-u"]), &mut buf), Intent::Run(expected));
+    assert_eq!(
+        parse(&args(&["rx", "-u"]), &mut buf),
+        Intent::Run(Box::new(expected))
+    );
 }
 
 #[test]
@@ -212,7 +218,10 @@ fn parse_y_flag_sets_yes() {
     let mut buf = Vec::new();
     let mut expected = default_config();
     expected.yes = true;
-    assert_eq!(parse(&args(&["rx", "-y"]), &mut buf), Intent::Run(expected));
+    assert_eq!(
+        parse(&args(&["rx", "-y"]), &mut buf),
+        Intent::Run(Box::new(expected))
+    );
 }
 
 #[test]
@@ -223,7 +232,7 @@ fn parse_d_and_u_together() {
     expected.set_diff(true);
     assert_eq!(
         parse(&args(&["rx", "-d", "-u"]), &mut buf),
-        Intent::Run(expected)
+        Intent::Run(Box::new(expected))
     );
 }
 
@@ -243,7 +252,7 @@ fn parse_combined_flags_and_values() {
             ]),
             &mut buf,
         ),
-        Intent::Run(expected)
+        Intent::Run(Box::new(expected))
     );
 }
 
@@ -281,7 +290,7 @@ fn parse_short_boolean_then_value_in_cluster_ok() {
     expected.repo = String::from("/r");
     assert_eq!(
         parse(&args(&["rx", "-yr", "/r"]), &mut buf),
-        Intent::Run(expected)
+        Intent::Run(Box::new(expected))
     );
 }
 
@@ -328,7 +337,56 @@ fn parse_update_long_sets_update() {
     expected.set_update(true);
     assert_eq!(
         parse(&args(&["rx", "--update"]), &mut buf),
-        Intent::Run(expected)
+        Intent::Run(Box::new(expected))
+    );
+}
+
+#[test]
+fn parse_rollback_targets_the_previous_generation() {
+    let mut buf = Vec::new();
+    let mut expected = default_config();
+    expected.rollback = Rollback::Previous;
+    assert_eq!(
+        parse(&args(&["rx", "--rollback"]), &mut buf),
+        Intent::Run(Box::new(expected))
+    );
+}
+
+#[test]
+fn parse_rollback_to_sets_the_generation() {
+    let mut buf = Vec::new();
+    let mut expected = default_config();
+    expected.rollback = Rollback::To(42);
+    assert_eq!(
+        parse(&args(&["rx", "--rollback-to", "42"]), &mut buf),
+        Intent::Run(Box::new(expected))
+    );
+}
+
+#[test]
+fn parse_rollback_to_without_a_value_returns_error() {
+    let mut buf = Vec::new();
+    assert_eq!(
+        parse(&args(&["rx", "--rollback-to"]), &mut buf),
+        Intent::Invalid
+    );
+}
+
+#[test]
+fn parse_rollback_to_rejects_zero() {
+    let mut buf = Vec::new();
+    assert_eq!(
+        parse(&args(&["rx", "--rollback-to", "0"]), &mut buf),
+        Intent::Invalid
+    );
+}
+
+#[test]
+fn parse_rollback_to_rejects_a_non_number() {
+    let mut buf = Vec::new();
+    assert_eq!(
+        parse(&args(&["rx", "--rollback-to", "x"]), &mut buf),
+        Intent::Invalid
     );
 }
 
@@ -339,7 +397,7 @@ fn parse_install_bootloader_sets_the_flag() {
     expected.install_bootloader = true;
     assert_eq!(
         parse(&args(&["rx", "--install-bootloader"]), &mut buf),
-        Intent::Run(expected)
+        Intent::Run(Box::new(expected))
     );
 }
 
@@ -350,7 +408,7 @@ fn parse_no_systemd_run_sets_the_flag() {
     expected.no_systemd_run = true;
     assert_eq!(
         parse(&args(&["rx", "--no-systemd-run"]), &mut buf),
-        Intent::Run(expected)
+        Intent::Run(Box::new(expected))
     );
 }
 
@@ -361,7 +419,7 @@ fn parse_continue_on_activation_failure_sets_the_flag() {
     expected.continue_on_activation_failure = true;
     assert_eq!(
         parse(&args(&["rx", "--continue-on-activation-failure"]), &mut buf),
-        Intent::Run(expected)
+        Intent::Run(Box::new(expected))
     );
 }
 
@@ -372,7 +430,7 @@ fn parse_diff_long_sets_diff() {
     expected.set_diff(true);
     assert_eq!(
         parse(&args(&["rx", "--diff"]), &mut buf),
-        Intent::Run(expected)
+        Intent::Run(Box::new(expected))
     );
 }
 
@@ -384,7 +442,7 @@ fn parse_diff_full_shows_the_hidden_packages() {
     expected.set_diff_full(true);
     assert_eq!(
         parse(&args(&["rx", "--diff=full"]), &mut buf),
-        Intent::Run(expected)
+        Intent::Run(Box::new(expected))
     );
 }
 
@@ -405,7 +463,7 @@ fn parse_yes_long_sets_yes() {
     expected.yes = true;
     assert_eq!(
         parse(&args(&["rx", "--yes"]), &mut buf),
-        Intent::Run(expected)
+        Intent::Run(Box::new(expected))
     );
 }
 
@@ -416,7 +474,7 @@ fn parse_dry_run_long_sets_dry_run() {
     expected.dry_run = true;
     assert_eq!(
         parse(&args(&["rx", "--dry-run"]), &mut buf),
-        Intent::Run(expected)
+        Intent::Run(Box::new(expected))
     );
 }
 
@@ -425,7 +483,7 @@ fn parse_color_false_is_accepted() {
     let mut buf = Vec::new();
     assert_eq!(
         parse(&args(&["rx", "--color=false"]), &mut buf),
-        Intent::Run(default_config())
+        Intent::Run(Box::new(default_config()))
     );
 }
 
@@ -487,7 +545,7 @@ fn parse_repo_long_sets_repo() {
     expected.repo = String::from("/my/repo");
     assert_eq!(
         parse(&args(&["rx", "--repo", "/my/repo"]), &mut buf),
-        Intent::Run(expected)
+        Intent::Run(Box::new(expected))
     );
 }
 
@@ -498,7 +556,7 @@ fn parse_hostname_long_sets_hostname() {
     expected.hostname = Some(String::from("myhost"));
     assert_eq!(
         parse(&args(&["rx", "--hostname", "myhost"]), &mut buf),
-        Intent::Run(expected)
+        Intent::Run(Box::new(expected))
     );
 }
 
@@ -509,7 +567,7 @@ fn parse_keep_long_sets_keep() {
     expected.keep = 5;
     assert_eq!(
         parse(&args(&["rx", "--keep", "5"]), &mut buf),
-        Intent::Run(expected)
+        Intent::Run(Box::new(expected))
     );
 }
 
@@ -597,7 +655,7 @@ fn parse_repo_long_equals_sets_repo() {
     expected.repo = String::from("/x");
     assert_eq!(
         parse(&args(&["rx", "--repo=/x"]), &mut buf),
-        Intent::Run(expected)
+        Intent::Run(Box::new(expected))
     );
 }
 
@@ -608,7 +666,7 @@ fn parse_value_keeps_embedded_equals_signs() {
     expected.repo = String::from("/x=a");
     assert_eq!(
         parse(&args(&["rx", "--repo=/x=a"]), &mut buf),
-        Intent::Run(expected)
+        Intent::Run(Box::new(expected))
     );
 }
 
@@ -641,7 +699,7 @@ fn parse_update_command_sets_it_and_enables_the_update() {
     expected.set_update(true);
     assert_eq!(
         parse(&args(&["rx", "--update-command", "tack update"]), &mut buf),
-        Intent::Run(expected)
+        Intent::Run(Box::new(expected))
     );
 }
 
@@ -653,7 +711,7 @@ fn parse_update_command_inline_form() {
     expected.set_update(true);
     assert_eq!(
         parse(&args(&["rx", "--update-command=tack"]), &mut buf),
-        Intent::Run(expected)
+        Intent::Run(Box::new(expected))
     );
 }
 
@@ -686,11 +744,11 @@ fn parse_rom_takes_a_boolean() {
     };
     assert_eq!(
         parse(&args(&["rx", "--rom=false"]), &mut buf),
-        Intent::Run(off.clone())
+        Intent::Run(Box::new(off.clone()))
     );
     assert_eq!(
         parse(&args(&["rx", "--rom", "false"]), &mut buf),
-        Intent::Run(off)
+        Intent::Run(Box::new(off))
     );
     let on = Config {
         rom: true,
@@ -698,7 +756,7 @@ fn parse_rom_takes_a_boolean() {
     };
     assert_eq!(
         parse(&args(&["rx", "--rom=true"]), &mut buf),
-        Intent::Run(on)
+        Intent::Run(Box::new(on))
     );
 }
 
@@ -726,7 +784,7 @@ fn parse_only_sets_the_step_selection() {
     expected.set_only(vec![Step::Pull, Step::Diff]);
     assert_eq!(
         parse(&args(&["rx", "--only", "pull,diff"]), &mut buf),
-        Intent::Run(expected)
+        Intent::Run(Box::new(expected))
     );
 }
 
@@ -741,7 +799,7 @@ fn parse_only_wins_over_flags_given_after_it() {
             &args(&["rx", "--only", "pull", "-u", "--diff=full"]),
             &mut buf
         ),
-        Intent::Run(expected)
+        Intent::Run(Box::new(expected))
     );
 }
 
@@ -752,7 +810,7 @@ fn parse_only_equals_accepts_a_single_step() {
     expected.set_only(vec![Step::Rebuild]);
     assert_eq!(
         parse(&args(&["rx", "--only=rebuild"]), &mut buf),
-        Intent::Run(expected)
+        Intent::Run(Box::new(expected))
     );
 }
 
@@ -775,7 +833,7 @@ fn parse_only_accepts_update_as_an_alias_for_flake() {
     expected.set_only(vec![Step::Flake]);
     assert_eq!(
         parse(&args(&["rx", "--only", "update"]), &mut buf),
-        Intent::Run(expected)
+        Intent::Run(Box::new(expected))
     );
 }
 
@@ -813,7 +871,7 @@ fn parse_equals_value_does_not_swallow_the_next_flag() {
     expected.yes = true;
     assert_eq!(
         parse(&args(&["rx", "--repo=/x", "-y"]), &mut buf),
-        Intent::Run(expected)
+        Intent::Run(Box::new(expected))
     );
 }
 
@@ -825,7 +883,7 @@ fn parse_only_equals_does_not_swallow_the_next_flag() {
     expected.yes = true;
     assert_eq!(
         parse(&args(&["rx", "--only=diff", "-y"]), &mut buf),
-        Intent::Run(expected)
+        Intent::Run(Box::new(expected))
     );
 }
 

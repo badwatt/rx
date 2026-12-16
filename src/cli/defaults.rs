@@ -1,5 +1,5 @@
 use crate::cli::hostname;
-use crate::domain::config::{Config, DEFAULT_KEEP, DEFAULT_REPO, Pipeline};
+use crate::domain::config::{Config, DEFAULT_KEEP, DEFAULT_REPO, Pipeline, Rollback};
 
 /// Build a fresh [`Config`] from defaults: repo `~/.dotfiles`, hostname resolved
 /// from the OS (`None` when undetectable), keep `10`, update/diff/yes/dry-run
@@ -20,6 +20,7 @@ pub(crate) fn default_config() -> Config {
         install_bootloader: false,
         no_systemd_run: false,
         continue_on_activation_failure: false,
+        rollback: Rollback::No,
 
         jobs: None,
         cores: None,

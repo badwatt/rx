@@ -21,7 +21,9 @@ pub(crate) fn print_help(writer: &mut dyn Write) -> Result<(), Error> {
     --install-bootloader : install the bootloader during activation
     --no-systemd-run : activate without a transient systemd unit
     --continue-on-activation-failure : add the generation even if activation
-                    fails\n    --only        : run only these steps (pull,flake,stage,rebuild,cleanup,diff)\n    --dry-run     : print commands without executing them\n    --rom         : render rebuild logs with embedded ROM (true/false,\n                    default: true)\n    --color       : force color on/off (true/false, default: $COLOR or TTY)\n    --completions : print shell completions (bash,zsh,fish)\n-h, --help        : Display this help message\n-v, --version     : Display the current version\n\n",
+                    fails
+    --rollback    : switch back to the previous generation (skips the pipeline)
+    --rollback-to : switch back to a specific generation number\n    --only        : run only these steps (pull,flake,stage,rebuild,cleanup,diff)\n    --dry-run     : print commands without executing them\n    --rom         : render rebuild logs with embedded ROM (true/false,\n                    default: true)\n    --color       : force color on/off (true/false, default: $COLOR or TTY)\n    --completions : print shell completions (bash,zsh,fish)\n-h, --help        : Display this help message\n-v, --version     : Display the current version\n\n",
     )?;
     Ok(())
 }

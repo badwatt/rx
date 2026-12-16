@@ -1,4 +1,4 @@
-use crate::domain::config::RebuildOptions;
+use crate::domain::config::{RebuildOptions, Rollback};
 use crate::domain::error::Error;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -11,8 +11,9 @@ mod argv;
 mod diff;
 
 use self::argv::{
-    cmd_activation, cmd_build_toplevel, cmd_collect_garbage, cmd_prune, cmd_set_profile,
-    cmd_systemd_run_version, cmd_update, sudo_keep_alive, sudo_probe, sudo_validate,
+    cmd_activation, cmd_build_toplevel, cmd_collect_garbage, cmd_link_profile, cmd_prune,
+    cmd_set_profile, cmd_systemd_run_version, cmd_update, sudo_keep_alive, sudo_probe,
+    sudo_validate,
 };
 use crate::system_update::ports::nix::{Activation, Nix};
 
@@ -155,6 +156,39 @@ impl Nix for NixCli<'_> {
         })
     }
 
+    fn rollback_target(&self, target: Rollback) -> Result<String, Error> {
+        diff::rollback_target(&self.profiles, target)
+    }
+
+    fn rollback(&self, generation: &str, options: RebuildOptions) -> Result<(), Error> {
+        let previous = std::fs::read_link(self.profiles.join("system"))
+            .map(|link| self.profiles.join(link))
+            .ok();
+        let status = self.runner.run(&cmd_link_profile(generation))?;
+        ensure_success(status, Error::RollbackFailed)?;
+        let output = self.systemd_run_output();
+        let has_systemd = std::path::Path::new("/run/systemd/system").is_dir();
+        let activated = match self.runner.run(&cmd_activation(
+            generation,
+            "switch",
+            options,
+            output,
+            has_systemd,
+        )) {
+            Ok(0) => true,
+            Ok(_) => false,
+            Err(error) => {
+                self.restore_profile(previous.as_deref());
+                return Err(error);
+            }
+        };
+        if !activated {
+            self.restore_profile(previous.as_deref());
+            return Err(Error::RollbackFailed);
+        }
+        Ok(())
+    }
+
     fn password_pending(&self) -> Result<bool, Error> {
         // `sudo -n true` only succeeds when no password is needed; any other
         // outcome means a prompt is coming.
@@ -189,6 +223,19 @@ impl Nix for NixCli<'_> {
             ));
         }
         diff::closure_diff(&self.profiles, full)
+    }
+}
+
+/// Put the system profile back when a rollback failed to activate.
+impl NixCli<'_> {
+    fn restore_profile(&self, previous: Option<&std::path::Path>) {
+        let Some(previous) = previous else {
+            return;
+        };
+        // Best effort: the activation error is the one worth reporting.
+        let _ = self
+            .runner
+            .run(&cmd_link_profile(&previous.to_string_lossy()));
     }
 }
 

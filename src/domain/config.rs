@@ -8,6 +8,18 @@ pub(crate) const DEFAULT_REPO: &str = "~/.dotfiles";
 /// Default number of generations to keep during cleanup.
 pub(crate) const DEFAULT_KEEP: u8 = 10;
 
+/// Which generation a rollback targets.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Rollback {
+    /// No rollback: the normal update pipeline runs.
+    #[default]
+    No,
+    /// The generation before the selected one.
+    Previous,
+    /// A specific generation number (`--rollback-to`).
+    To(u64),
+}
+
 /// Behaviour switches for one rebuild.
 ///
 /// A parsed record of flags, not a value type: one field per knob.
@@ -103,6 +115,9 @@ pub(crate) struct Config {
     pub(crate) no_systemd_run: bool,
     /// `--continue-on-activation-failure`: still add the generation.
     pub(crate) continue_on_activation_failure: bool,
+    /// `--rollback` / `--rollback-to`: switch back to another generation
+    /// instead of running the update pipeline.
+    pub(crate) rollback: Rollback,
     /// `--max-jobs` cap for the rebuild.
     pub(crate) jobs: Option<u16>,
     /// `--cores` cap for the rebuild.
@@ -148,6 +163,9 @@ impl Config {
         if matches!(self.update_command.as_deref(), Some([])) {
             return Err(Error::InvalidConfig("update command cannot be empty"));
         }
+        if let Rollback::To(0) = self.rollback {
+            return Err(Error::InvalidConfig("generation must be > 0"));
+        }
         Ok(())
     }
 
@@ -167,6 +185,11 @@ impl Config {
     /// Whether the closure diff runs.
     pub(crate) fn diff(&self) -> bool {
         self.pipeline.diff()
+    }
+
+    /// The generation a rollback targets, if any.
+    pub(crate) fn rollback(&self) -> Rollback {
+        self.rollback
     }
 
     /// Whether the closure diff lists the packages it hides by default.
@@ -246,6 +269,7 @@ mod tests {
             install_bootloader: false,
             no_systemd_run: false,
             continue_on_activation_failure: false,
+            rollback: Rollback::No,
 
             jobs: None,
             cores: None,
@@ -338,6 +362,23 @@ mod tests {
             config.validate().expect_err("zero jobs").to_string(),
             "jobs must be > 0"
         );
+    }
+
+    #[test]
+    fn validate_rejects_generation_zero_on_a_rollback() {
+        let config = Config {
+            rollback: Rollback::To(0),
+            ..sample()
+        };
+        assert_eq!(
+            config.validate().expect_err("generation 0").to_string(),
+            "generation must be > 0"
+        );
+    }
+
+    #[test]
+    fn rollback_defaults_to_none() {
+        assert_eq!(sample().rollback(), Rollback::No);
     }
 
     #[test]

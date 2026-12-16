@@ -7,7 +7,7 @@
 pub(crate) mod elevated;
 pub(crate) mod steps;
 
-use crate::domain::config::{Config, Step};
+use crate::domain::config::{Config, Rollback, Step};
 use crate::domain::error::Error;
 use crate::system_update::ports::nix::Nix;
 use crate::system_update::ports::repo::Repo;
@@ -75,6 +75,13 @@ fn execute(
         }
         // The user answered, so the tab is working again.
         ui.progress(State::Working, "Starting the system update")?;
+    }
+
+    // A rollback replaces the update pipeline: there is nothing to pull,
+    // stage or rebuild, only a generation to switch back to.
+    if config.rollback() != Rollback::No {
+        steps::rollback::run(config, nix, ui)?;
+        return Ok(Outcome::Finished);
     }
 
     if config.runs(Step::Pull) {

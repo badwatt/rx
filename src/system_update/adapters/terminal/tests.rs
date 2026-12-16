@@ -1,7 +1,7 @@
 use std::io::{self, Read};
 
 use super::*;
-use crate::domain::config::{Pipeline, Step};
+use crate::domain::config::{Pipeline, Rollback, Step};
 // Test-facing wrappers that pin the colored palette, so assertions stay
 // readable and the real functions keep a single palette parameter.
 fn print_title(writer: &mut dyn Write, text: &str) -> Result<(), Error> {
@@ -46,6 +46,7 @@ fn test_config() -> Config {
         install_bootloader: false,
         no_systemd_run: false,
         continue_on_activation_failure: false,
+        rollback: Rollback::No,
 
         jobs: None,
         cores: None,
@@ -262,6 +263,7 @@ fn print_config_renders_all_fields() {
         install_bootloader: false,
         no_systemd_run: false,
         continue_on_activation_failure: false,
+        rollback: Rollback::No,
 
         jobs: None,
         cores: None,
