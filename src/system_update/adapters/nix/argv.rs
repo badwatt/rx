@@ -88,6 +88,122 @@ pub(super) fn cmd_rebuild(
     cmd
 }
 
+/// `/nix/var/nix/profiles/system`: the profile the bootloader reads.
+pub(super) const SYSTEM_PROFILE: &str = "/nix/var/nix/profiles/system";
+
+/// `systemd-run` flags that forward the activation environment.
+pub(super) const UNIT_ARGS: &[&str] = &[
+    "-E",
+    "LOCALE_ARCHIVE",
+    "-E",
+    "NIXOS_INSTALL_BOOTLOADER",
+    "-E",
+    "NIXOS_NO_CHECK",
+    "--collect",
+    "--no-ask-password",
+    "--quiet",
+    "--service-type=exec",
+    "--unit=nixos-rebuild-switch-to-configuration",
+];
+
+/// `nix build <flake> --print-out-paths --out-link <out>` for the toplevel.
+pub(super) fn cmd_build_toplevel(
+    repo: &str,
+    hostname: &str,
+    out_link: &str,
+    options: RebuildOptions,
+) -> Vec<String> {
+    let mut cmd = vec![
+        String::from("nix"),
+        String::from("build"),
+        format!("{repo}#nixosConfigurations.{hostname}.config.system.build.toplevel"),
+        String::from("--print-out-paths"),
+        String::from("--out-link"),
+        String::from(out_link),
+    ];
+    if let Some(jobs) = options.jobs {
+        cmd.push(String::from("--max-jobs"));
+        cmd.push(jobs.to_string());
+    }
+    if let Some(cores) = options.cores {
+        cmd.push(String::from("--cores"));
+        cmd.push(cores.to_string());
+    }
+    if options.rom {
+        cmd.push(String::from("--log-format"));
+        cmd.push(String::from("internal-json"));
+    }
+    cmd
+}
+
+/// `sudo nix build --no-link --profile <profile> <toplevel>`.
+pub(super) fn cmd_set_profile(toplevel: &str) -> Vec<String> {
+    vec![
+        String::from("sudo"),
+        String::from("nix"),
+        String::from("build"),
+        String::from("--no-link"),
+        String::from("--profile"),
+        String::from(SYSTEM_PROFILE),
+        String::from(toplevel),
+    ]
+}
+
+/// `sudo [systemd-run ...] <toplevel>/bin/switch-to-configuration <action>`.
+///
+/// `NIXOS_INSTALL_BOOTLOADER=1` travels through `env` because `sudo` resets the
+/// environment; `systemd-run` only forwards it with `-E`.
+pub(super) fn cmd_activation(
+    toplevel: &str,
+    action: &str,
+    options: RebuildOptions,
+    output: &[&str],
+) -> Vec<String> {
+    let mut cmd = vec![String::from("sudo")];
+    if options.install_bootloader && action == "boot" {
+        cmd.push(String::from("env"));
+        cmd.push(String::from("NIXOS_INSTALL_BOOTLOADER=1"));
+    }
+    if options.systemd_run && std::path::Path::new("/run/systemd/system").is_dir() {
+        cmd.push(String::from("systemd-run"));
+        cmd.extend(UNIT_ARGS.iter().map(|arg| String::from(*arg)));
+        cmd.extend(output.iter().map(|arg| String::from(*arg)));
+    }
+    cmd.push(format!("{toplevel}/bin/switch-to-configuration"));
+    cmd.push(String::from(action));
+    cmd
+}
+
+/// `systemd-run --version`: its version picks the output flags.
+pub(super) fn cmd_systemd_run_version() -> Vec<String> {
+    vec![String::from("systemd-run"), String::from("--version")]
+}
+
+/// The output flags `systemd-run` needs for `version`.
+///
+/// `--pipe` ties the unit to the caller, so a dropped session kills activation
+/// midway; `--output=cat` (systemd 261+) avoids that.
+pub(super) fn systemd_run_output(version: Option<&str>) -> &'static [&'static str] {
+    const CAT: &[&str] = &["--wait", "--verbose", "--output=cat"];
+    const PIPE: &[&str] = &["--pipe"];
+    match version.and_then(systemd_major) {
+        Some(major) if major >= 261 => CAT,
+        _ => PIPE,
+    }
+}
+
+/// The major version in `systemd-run --version` output.
+fn systemd_major(output: &str) -> Option<u32> {
+    output
+        .lines()
+        .find_map(|line| line.strip_prefix("systemd "))?
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect::<String>()
+        .parse()
+        .ok()
+}
+
 /// `nix-env --profile /nix/var/nix/profiles/system --delete-generations +<keep>`
 pub(super) fn cmd_prune(keep: u8) -> Vec<String> {
     vec![
@@ -233,6 +349,121 @@ mod tests {
                 "+5"
             ]
         );
+    }
+
+    #[test]
+    fn cmd_build_toplevel_argv() {
+        assert_eq!(
+            cmd_build_toplevel("/repo", "host", "/tmp/out", RebuildOptions::default()),
+            vec![
+                "nix",
+                "build",
+                "/repo#nixosConfigurations.host.config.system.build.toplevel",
+                "--print-out-paths",
+                "--out-link",
+                "/tmp/out"
+            ]
+        );
+    }
+
+    #[test]
+    fn cmd_build_toplevel_appends_caps_and_the_log_format() {
+        let options = RebuildOptions {
+            jobs: Some(2),
+            cores: Some(4),
+            rom: true,
+            ..RebuildOptions::default()
+        };
+        let cmd = cmd_build_toplevel("/repo", "host", "/tmp/out", options);
+        assert_eq!(
+            &cmd[cmd.len() - 6..],
+            [
+                "--max-jobs",
+                "2",
+                "--cores",
+                "4",
+                "--log-format",
+                "internal-json"
+            ]
+        );
+    }
+
+    #[test]
+    fn cmd_set_profile_argv() {
+        assert_eq!(
+            cmd_set_profile("/nix/store/x-system"),
+            vec![
+                "sudo",
+                "nix",
+                "build",
+                "--no-link",
+                "--profile",
+                "/nix/var/nix/profiles/system",
+                "/nix/store/x-system"
+            ]
+        );
+    }
+
+    #[test]
+    fn cmd_activation_without_bootloader_argv() {
+        let cmd = cmd_activation(
+            "/nix/store/x-system",
+            "test",
+            RebuildOptions::default(),
+            &[],
+        );
+        assert_eq!(
+            cmd,
+            vec![
+                "sudo",
+                "/nix/store/x-system/bin/switch-to-configuration",
+                "test"
+            ]
+        );
+    }
+
+    #[test]
+    fn cmd_activation_installs_the_bootloader_on_boot() {
+        let options = RebuildOptions {
+            install_bootloader: true,
+            ..RebuildOptions::default()
+        };
+        let cmd = cmd_activation("/nix/store/x-system", "boot", options, &[]);
+        assert_eq!(&cmd[..3], ["sudo", "env", "NIXOS_INSTALL_BOOTLOADER=1"]);
+        assert_eq!(cmd.last().map(String::as_str), Some("boot"));
+    }
+
+    #[test]
+    fn cmd_activation_ignores_the_bootloader_flag_for_test() {
+        let options = RebuildOptions {
+            install_bootloader: true,
+            ..RebuildOptions::default()
+        };
+        let cmd = cmd_activation("/nix/store/x-system", "test", options, &[]);
+        assert!(
+            !cmd.iter()
+                .any(|arg| arg.contains("NIXOS_INSTALL_BOOTLOADER"))
+        );
+    }
+
+    #[test]
+    fn systemd_run_output_picks_cat_for_systemd_261() {
+        assert_eq!(
+            systemd_run_output(Some("systemd 261 (v261-1)")),
+            ["--wait", "--verbose", "--output=cat"]
+        );
+    }
+
+    #[test]
+    fn systemd_run_output_falls_back_to_pipe() {
+        assert_eq!(systemd_run_output(Some("systemd 252 (252.1)")), ["--pipe"]);
+        assert_eq!(systemd_run_output(None), ["--pipe"]);
+        assert_eq!(systemd_run_output(Some("garbage")), ["--pipe"]);
+    }
+
+    #[test]
+    fn cmd_systemd_run_version_argv() {
+        assert_eq!(cmd_systemd_run_version(), vec!["systemd-run", "--version"]);
     }
 
     #[test]
