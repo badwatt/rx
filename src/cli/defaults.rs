@@ -21,6 +21,12 @@ pub(crate) fn default_config() -> Config {
         no_systemd_run: false,
         continue_on_activation_failure: false,
         keep_since: None,
+        keep_going: false,
+        fallback: false,
+        repair: false,
+        flake_settings: false,
+        builders: None,
+        extra_args: Vec::new(),
         rollback: Rollback::No,
 
         jobs: None,

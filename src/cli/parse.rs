@@ -61,6 +61,11 @@ fn parse_flags(args: &[String], writer: &mut dyn Write) -> Intent {
     let mut i = 1;
     while i < args.len() {
         let arg = &args[i];
+        // Everything after `--` belongs to `nix build`, verbatim.
+        if arg == "--" {
+            config.extra_args = args[i + 1..].to_vec();
+            return Intent::Run(Box::new(config));
+        }
         let consumed = if arg.starts_with("--") {
             match parse_long(arg, args, i, &mut config, writer) {
                 Ok(n) => n,
@@ -127,6 +132,11 @@ fn parse_long<'a>(
         "--keep-since" => {
             let (value, consumed) = long_value(name, inline, args, i, writer)?;
             config.keep_since = Some(parse_days(value, writer)?);
+            return Ok(consumed);
+        }
+        "--builders" => {
+            let (value, consumed) = long_value(name, inline, args, i, writer)?;
+            config.builders = Some(parse_builders(value, writer)?);
             return Ok(consumed);
         }
         "--rom" => {
@@ -204,6 +214,22 @@ fn parse_switch(name: &str, config: &mut Config, writer: &mut dyn Write) -> Resu
         }
         "--rollback" => {
             config.rollback = Rollback::Previous;
+            Ok(0)
+        }
+        "--keep-going" => {
+            config.keep_going = true;
+            Ok(0)
+        }
+        "--fallback" => {
+            config.fallback = true;
+            Ok(0)
+        }
+        "--repair" => {
+            config.repair = true;
+            Ok(0)
+        }
+        "--accept-flake-config" => {
+            config.flake_settings = true;
             Ok(0)
         }
         "--dry-run" => {
@@ -405,6 +431,15 @@ fn parse_command(value: &str, writer: &mut dyn Write) -> Result<Vec<String>, Int
         return Err(Intent::Invalid);
     }
     Ok(argv)
+}
+
+/// Parse `--builders`, which needs a non-empty specification.
+fn parse_builders(value: &str, writer: &mut dyn Write) -> Result<String, Intent> {
+    if value.trim().is_empty() {
+        write_parse_error(writer, "\"--builders\" flag requires a specification");
+        return Err(Intent::Invalid);
+    }
+    Ok(value.to_owned())
 }
 
 /// Parse a `--keep-since` age such as `30d`, in days.

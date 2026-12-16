@@ -22,16 +22,16 @@ pub(crate) trait Nix {
         &self,
         repo: &str,
         hostname: &str,
-        options: RebuildOptions,
+        options: &RebuildOptions,
     ) -> Result<String, Error>;
     /// Diff the running system against the built `toplevel`.
     fn diff_system(&self, toplevel: &str, full: bool) -> Result<String, Error>;
     /// Activate `toplevel`: switch now, then add it to the bootloader.
-    fn activate(&self, toplevel: &str, options: RebuildOptions) -> Result<Activation, Error>;
+    fn activate(&self, toplevel: &str, options: &RebuildOptions) -> Result<Activation, Error>;
     /// The store path of the generation a rollback targets.
     fn rollback_target(&self, target: Rollback) -> Result<String, Error>;
     /// Point the system profile at `generation` and activate it.
-    fn rollback(&self, generation: &str, options: RebuildOptions) -> Result<(), Error>;
+    fn rollback(&self, generation: &str, options: &RebuildOptions) -> Result<(), Error>;
     /// Whether the next elevated command will ask for a sudo password.
     fn password_pending(&self) -> Result<bool, Error>;
     /// Prompt for and cache the sudo credentials now, so a later elevated

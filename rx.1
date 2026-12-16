@@ -71,6 +71,26 @@ unit. The unit is what keeps a dropped session from killing activation.
 Add the generation to the bootloader even when activation fails. Without it a
 failed activation aborts before the bootloader step.
 .TP
+.B \-\-keep\-going
+Keep building the other derivations after one fails; the build still reports the
+failure at the end.
+.TP
+.B \-\-fallback
+Build locally when the substituters cannot serve a path.
+.TP
+.B \-\-repair
+Verify and repair store paths while building.
+.TP
+.B \-\-accept\-flake\-config
+Trust the `nixConfig` a flake declares, instead of refusing it.
+.TP
+.BI \-\-builders " " \fISPEC\fR
+Extra build machines, in \fBnix\fR's own syntax, for example
+\fBssh://builder x86_64-linux\fR.
+.TP
+.B \-\-
+Everything after it goes to \fBnix build\fR verbatim.
+.TP
 .B \-\-rollback
 Switch back to the previous generation and skip the update pipeline: nothing is
 pulled, staged or rebuilt. The profile is repointed and activated, and put back

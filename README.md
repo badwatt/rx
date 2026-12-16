@@ -106,6 +106,12 @@ rx --rom=false       # rebuild without ROM
 | `--no-systemd-run` |    | Activate without a transient systemd unit        | `false`       |
 | `--continue-on-activation-failure` | | Boot the generation even if activation fails | `false` |
 | `--keep-since`  |       | Also delete generations older than `<days>d`       | —             |
+| `--keep-going`  |       | Keep building after a failed derivation            | `false`       |
+| `--fallback`    |       | Build locally when substituters fail              | `false`       |
+| `--repair`      |       | Verify and repair store paths                     | `false`       |
+| `--accept-flake-config` | | Trust the flake's `nixConfig`                | `false`       |
+| `--builders`    |       | Extra build machines (`ssh://host x86_64-linux`)   | —             |
+| `--`            |       | Pass the rest to `nix build` verbatim             | —             |
 | `--rollback`    |       | Switch back to the previous generation           | —             |
 | `--rollback-to` |       | Switch back to generation `N`                    | —             |
 | `--yes`         | `-y`  | Assume yes for every prompt                       | `false`       |

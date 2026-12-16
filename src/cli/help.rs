@@ -23,6 +23,12 @@ pub(crate) fn print_help(writer: &mut dyn Write) -> Result<(), Error> {
     --continue-on-activation-failure : add the generation even if activation
                     fails
     --keep-since  : also delete generations older than <days>d
+    --keep-going  : keep building after a failed derivation
+    --fallback    : build locally when substituters fail
+    --repair      : verify and repair store paths while building
+    --accept-flake-config : trust the flake's nixConfig
+    --builders    : extra build machines, e.g. ssh://host x86_64-linux
+    --            : pass the rest to `nix build` verbatim
     --rollback    : switch back to the previous generation (skips the pipeline)
     --rollback-to : switch back to a specific generation number\n    --only        : run only these steps (pull,flake,stage,rebuild,cleanup,diff)\n    --dry-run     : print commands without executing them\n    --rom         : render rebuild logs with embedded ROM (true/false,\n                    default: true)\n    --color       : force color on/off (true/false, default: $COLOR or TTY)\n    --completions : print shell completions (bash,zsh,fish)\n-h, --help        : Display this help message\n-v, --version     : Display the current version\n\n",
     )?;

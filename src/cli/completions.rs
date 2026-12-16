@@ -70,7 +70,8 @@ _rx() {
     words="--repo --hostname --keep --keep-since --jobs --cores --update \
 --update-command --diff --yes --only --dry-run --rom --color --completions \
 --install-bootloader --no-systemd-run --continue-on-activation-failure \
---rollback --rollback-to \
+--rollback --rollback-to --keep-going --fallback --repair --accept-flake-config \
+--builders \
 --help --version \
 -r -n -k -j -c -u -d -y -h -v"
 
@@ -125,6 +126,11 @@ _rx() {
         '--continue-on-activation-failure[add the generation even if activation fails]' \
         '--rollback[switch back to the previous generation]' \
         '--rollback-to[switch back to a specific generation]:generation:' \
+        '--keep-going[keep building after a failed derivation]' \
+        '--fallback[build locally when substituters fail]' \
+        '--repair[verify and repair store paths]' \
+        '--accept-flake-config[trust the flake nixConfig]' \
+        '--builders[extra build machines]:spec:' \
         '(-h --help)'{-h,--help}'[print help]' \
         '(-v --version)'{-v,--version}'[print the version]'
 }
@@ -155,6 +161,11 @@ complete -c rx -l no-systemd-run -d 'activate without a transient systemd unit'
 complete -c rx -l continue-on-activation-failure -d 'add the generation even if activation fails'
 complete -c rx -l rollback -d 'switch back to the previous generation'
 complete -c rx -l rollback-to -d 'switch back to a specific generation' -r
+complete -c rx -l keep-going -d 'keep building after a failed derivation'
+complete -c rx -l fallback -d 'build locally when substituters fail'
+complete -c rx -l repair -d 'verify and repair store paths'
+complete -c rx -l accept-flake-config -d 'trust the flake nixConfig'
+complete -c rx -l builders -d 'extra build machines' -r
 complete -c rx -s h -l help -d 'print help'
 complete -c rx -s v -l version -d 'print the version'
 "#;
@@ -198,7 +209,7 @@ mod tests {
     #[test]
     fn every_script_completes_the_binary_every_flag_and_every_step() {
         let flags = parser_long_flags();
-        assert_eq!(flags.len(), 22);
+        assert_eq!(flags.len(), 27);
         for shell in Shell::ALL {
             let script = shell.script();
             assert!(script.contains("rx"));

@@ -17,6 +17,6 @@ pub(crate) fn run(config: &Config, nix: &dyn Nix, ui: &dyn UserIo) -> Result<(),
         ui,
         config.dry_run,
         "Rolling back the system",
-        &mut || nix.rollback(&generation, options),
+        &mut || nix.rollback(&generation, &options),
     )
 }
