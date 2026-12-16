@@ -344,6 +344,28 @@ fn parse_diff_long_sets_diff() {
 }
 
 #[test]
+fn parse_diff_full_shows_the_hidden_packages() {
+    let mut buf = Vec::new();
+    let mut expected = default_config();
+    expected.set_diff(true);
+    expected.set_diff_full(true);
+    assert_eq!(
+        parse(&args(&["rx", "--diff=full"]), &mut buf),
+        Intent::Run(expected)
+    );
+}
+
+#[test]
+fn parse_diff_full_rejects_an_unknown_mode() {
+    let mut buf = Vec::new();
+    assert_eq!(
+        parse(&args(&["rx", "--diff=partial"]), &mut buf),
+        Intent::Invalid
+    );
+    assert!(String::from_utf8_lossy(&buf).contains("valid: full"));
+}
+
+#[test]
 fn parse_yes_long_sets_yes() {
     let mut buf = Vec::new();
     let mut expected = default_config();
@@ -680,8 +702,12 @@ fn parse_only_wins_over_flags_given_after_it() {
     let mut buf = Vec::new();
     let mut expected = default_config();
     expected.set_only(vec![Step::Pull]);
+    expected.set_diff_full(true);
     assert_eq!(
-        parse(&args(&["rx", "--only", "pull", "-u", "-d"]), &mut buf),
+        parse(
+            &args(&["rx", "--only", "pull", "-u", "--diff=full"]),
+            &mut buf
+        ),
         Intent::Run(expected)
     );
 }

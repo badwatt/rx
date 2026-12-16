@@ -42,6 +42,8 @@ fn test_config() -> Config {
         yes: false,
         dry_run: false,
         rom: true,
+        diff_full: false,
+
         jobs: None,
         cores: None,
         update_command: None,
@@ -253,6 +255,8 @@ fn print_config_renders_all_fields() {
         yes: false,
         dry_run: false,
         rom: true,
+        diff_full: false,
+
         jobs: None,
         cores: None,
         update_command: None,

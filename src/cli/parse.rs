@@ -138,6 +138,26 @@ fn parse_long<'a>(
         set_value(key, value, name, config, writer)?;
         return Ok(consumed);
     }
+    if name == "--diff" {
+        return match inline {
+            None => {
+                config.set_diff(true);
+                Ok(0)
+            }
+            Some("full") => {
+                config.set_diff(true);
+                config.set_diff_full(true);
+                Ok(0)
+            }
+            Some(other) => {
+                write_parse_error(
+                    writer,
+                    &format!("Unknown diff mode \"{other}\" (valid: full)"),
+                );
+                Err(Intent::Invalid)
+            }
+        };
+    }
     // Everything else is a switch: it takes neither an inline nor a separate
     // value.
     if inline.is_some() {
@@ -149,10 +169,6 @@ fn parse_long<'a>(
         "--version" => Err(Intent::Version),
         "--update" => {
             config.set_update(true);
-            Ok(0)
-        }
-        "--diff" => {
-            config.set_diff(true);
             Ok(0)
         }
         "--yes" => {

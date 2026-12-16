@@ -523,8 +523,22 @@ mod tests {
         let runner = StubRunner::new();
         let dry = crate::infra::dry_run::DryRunRunner::new(&runner);
         assert_eq!(
-            NixCli::new(&dry).diff_closures().expect("dry-run preview"),
-            "$ dix diff (two newest generations in /nix/var/nix/profiles)"
+            NixCli::new(&dry)
+                .diff_closures(false)
+                .expect("dry-run preview"),
+            "$ dix diff --diff (two newest generations in /nix/var/nix/profiles)"
+        );
+    }
+
+    #[test]
+    fn diff_closures_previews_the_full_mode_on_a_dry_run() {
+        let runner = StubRunner::new();
+        let dry = crate::infra::dry_run::DryRunRunner::new(&runner);
+        assert_eq!(
+            NixCli::new(&dry)
+                .diff_closures(true)
+                .expect("dry-run preview"),
+            "$ dix diff --diff=full (two newest generations in /nix/var/nix/profiles)"
         );
     }
 
@@ -532,7 +546,7 @@ mod tests {
     fn diff_closures_propagates_a_missing_profiles_directory() {
         let runner = StubRunner::new();
         let err = NixCli::with_profiles(&runner, std::path::PathBuf::from("/nonexistent"))
-            .diff_closures()
+            .diff_closures(false)
             .expect_err("missing profiles directory");
         assert!(err.to_string().contains("IO error"));
     }

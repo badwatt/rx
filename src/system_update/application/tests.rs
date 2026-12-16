@@ -171,7 +171,7 @@ impl Nix for MockNix {
     fn collect_garbage(&self) -> Result<(), Error> {
         (self.gc)()
     }
-    fn diff_closures(&self) -> Result<String, Error> {
+    fn diff_closures(&self, _full: bool) -> Result<String, Error> {
         (self.diff)()
     }
 }
@@ -260,6 +260,8 @@ fn default_config() -> Config {
         yes: false,
         dry_run: false,
         rom: true,
+        diff_full: false,
+
         jobs: None,
         cores: None,
         update_command: None,
@@ -649,6 +651,8 @@ fn run_rebuild_pipes_through_rom_when_configured() {
     let recorder = Rc::clone(&seen);
     let config = Config {
         rom: true,
+        diff_full: false,
+
         ..default_config()
     };
     let nix = MockNix {
