@@ -27,7 +27,7 @@ pub(crate) enum Rollback {
     clippy::struct_excessive_bools,
     reason = "RebuildOptions is the parsed CLI record: one field per flag"
 )]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct RebuildOptions {
     /// `--max-jobs` value.
     pub(crate) jobs: Option<u16>,
@@ -45,6 +45,18 @@ pub(crate) struct RebuildOptions {
     pub(crate) systemd_run: bool,
     /// Add the generation to the bootloader even when activation fails.
     pub(crate) continue_on_activation_failure: bool,
+    /// `--keep-going`: keep building the other derivations after a failure.
+    pub(crate) keep_going: bool,
+    /// `--fallback`: build locally when substituters fail.
+    pub(crate) fallback: bool,
+    /// `--repair`: verify and repair store paths while building.
+    pub(crate) repair: bool,
+    /// `--accept-flake-config`: trust the flake's `nixConfig`.
+    pub(crate) flake_config: bool,
+    /// `--builders`: extra build machines.
+    pub(crate) builders: Option<String>,
+    /// Arguments after `--`, passed to `nix build` verbatim.
+    pub(crate) extra_args: Vec<String>,
 }
 
 /// Which steps a run performs.
@@ -115,6 +127,18 @@ pub(crate) struct Config {
     pub(crate) no_systemd_run: bool,
     /// `--continue-on-activation-failure`: still add the generation.
     pub(crate) continue_on_activation_failure: bool,
+    /// `--keep-going`: keep building after a failed derivation.
+    pub(crate) keep_going: bool,
+    /// `--fallback`: build locally when substituters fail.
+    pub(crate) fallback: bool,
+    /// `--repair`: verify and repair store paths while building.
+    pub(crate) repair: bool,
+    /// `--accept-flake-config`: trust the flake's `nixConfig`.
+    pub(crate) flake_settings: bool,
+    /// `--builders`: extra build machines.
+    pub(crate) builders: Option<String>,
+    /// Arguments after `--`, passed to `nix build` verbatim.
+    pub(crate) extra_args: Vec<String>,
     /// `--keep-since`: delete generations older than this many days.
     pub(crate) keep_since: Option<u32>,
     /// `--rollback` / `--rollback-to`: switch back to another generation
@@ -257,6 +281,12 @@ impl Config {
             install_bootloader: self.install_bootloader,
             systemd_run: !self.no_systemd_run,
             continue_on_activation_failure: self.continue_on_activation_failure,
+            keep_going: self.keep_going,
+            fallback: self.fallback,
+            repair: self.repair,
+            flake_config: self.flake_settings,
+            builders: self.builders.clone(),
+            extra_args: self.extra_args.clone(),
         }
     }
 }
@@ -282,6 +312,12 @@ mod tests {
             no_systemd_run: false,
             continue_on_activation_failure: false,
             keep_since: None,
+            keep_going: false,
+            fallback: false,
+            repair: false,
+            flake_settings: false,
+            builders: None,
+            extra_args: Vec::new(),
             rollback: Rollback::No,
 
             jobs: None,

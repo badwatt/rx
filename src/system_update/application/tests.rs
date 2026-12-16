@@ -205,21 +205,21 @@ impl Nix for MockNix {
         &self,
         repo: &str,
         hostname: &str,
-        options: RebuildOptions,
+        options: &RebuildOptions,
     ) -> Result<String, Error> {
-        (self.build)(repo, hostname, options)
+        (self.build)(repo, hostname, options.clone())
     }
     fn diff_system(&self, toplevel: &str, full: bool) -> Result<String, Error> {
         (self.diff_system)(toplevel, full)
     }
-    fn activate(&self, toplevel: &str, options: RebuildOptions) -> Result<Activation, Error> {
-        (self.activate)(toplevel, options)
+    fn activate(&self, toplevel: &str, options: &RebuildOptions) -> Result<Activation, Error> {
+        (self.activate)(toplevel, options.clone())
     }
     fn rollback_target(&self, target: Rollback) -> Result<String, Error> {
         (self.rollback_target)(target)
     }
-    fn rollback(&self, generation: &str, options: RebuildOptions) -> Result<(), Error> {
-        (self.rollback)(generation, options)
+    fn rollback(&self, generation: &str, options: &RebuildOptions) -> Result<(), Error> {
+        (self.rollback)(generation, options.clone())
     }
     fn password_pending(&self) -> Result<bool, Error> {
         (self.password_pending)()
@@ -335,6 +335,12 @@ fn default_config() -> Config {
         no_systemd_run: false,
         continue_on_activation_failure: false,
         keep_since: None,
+        keep_going: false,
+        fallback: false,
+        repair: false,
+        flake_settings: false,
+        builders: None,
+        extra_args: Vec::new(),
         rollback: Rollback::No,
 
         jobs: None,
@@ -731,6 +737,12 @@ fn run_rebuild_pipes_through_rom_when_configured() {
         no_systemd_run: false,
         continue_on_activation_failure: false,
         keep_since: None,
+        keep_going: false,
+        fallback: false,
+        repair: false,
+        flake_settings: false,
+        builders: None,
+        extra_args: Vec::new(),
         rollback: Rollback::No,
 
         ..default_config()

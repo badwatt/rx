@@ -52,7 +52,7 @@ pub(super) fn cmd_build_toplevel(
     repo: &str,
     hostname: &str,
     out_link: &str,
-    options: RebuildOptions,
+    options: &RebuildOptions,
 ) -> Vec<String> {
     let mut cmd = vec![
         String::from("nix"),
@@ -74,6 +74,23 @@ pub(super) fn cmd_build_toplevel(
         cmd.push(String::from("--log-format"));
         cmd.push(String::from("internal-json"));
     }
+    if options.keep_going {
+        cmd.push(String::from("--keep-going"));
+    }
+    if options.fallback {
+        cmd.push(String::from("--fallback"));
+    }
+    if options.repair {
+        cmd.push(String::from("--repair"));
+    }
+    if options.flake_config {
+        cmd.push(String::from("--accept-flake-config"));
+    }
+    if let Some(builders) = &options.builders {
+        cmd.push(String::from("--builders"));
+        cmd.push(builders.clone());
+    }
+    cmd.extend(options.extra_args.iter().cloned());
     cmd
 }
 
@@ -97,7 +114,7 @@ pub(super) fn cmd_set_profile(toplevel: &str) -> Vec<String> {
 pub(super) fn cmd_activation(
     toplevel: &str,
     action: &str,
-    options: RebuildOptions,
+    options: &RebuildOptions,
     output: &[&str],
     has_systemd: bool,
 ) -> Vec<String> {
@@ -263,7 +280,7 @@ mod tests {
     #[test]
     fn cmd_build_toplevel_argv() {
         assert_eq!(
-            cmd_build_toplevel("/repo", "host", "/tmp/out", RebuildOptions::default()),
+            cmd_build_toplevel("/repo", "host", "/tmp/out", &RebuildOptions::default()),
             vec![
                 "nix",
                 "build",
@@ -276,6 +293,39 @@ mod tests {
     }
 
     #[test]
+    fn cmd_build_toplevel_appends_the_passthrough_flags() {
+        let options = RebuildOptions {
+            keep_going: true,
+            fallback: true,
+            repair: true,
+            flake_config: true,
+            builders: Some(String::from("ssh://builder")),
+            extra_args: vec![
+                String::from("--option"),
+                String::from("x"),
+                String::from("1"),
+            ],
+            ..RebuildOptions::default()
+        };
+        let cmd = cmd_build_toplevel("/repo", "host", "/tmp/out", &options);
+        let tail: Vec<&str> = cmd[cmd.len() - 9..].iter().map(String::as_str).collect();
+        assert_eq!(
+            tail,
+            [
+                "--keep-going",
+                "--fallback",
+                "--repair",
+                "--accept-flake-config",
+                "--builders",
+                "ssh://builder",
+                "--option",
+                "x",
+                "1"
+            ]
+        );
+    }
+
+    #[test]
     fn cmd_build_toplevel_appends_caps_and_the_log_format() {
         let options = RebuildOptions {
             jobs: Some(2),
@@ -283,7 +333,7 @@ mod tests {
             rom: true,
             ..RebuildOptions::default()
         };
-        let cmd = cmd_build_toplevel("/repo", "host", "/tmp/out", options);
+        let cmd = cmd_build_toplevel("/repo", "host", "/tmp/out", &options);
         assert_eq!(
             &cmd[cmd.len() - 6..],
             [
@@ -318,7 +368,7 @@ mod tests {
         let cmd = cmd_activation(
             "/nix/store/x-system",
             "test",
-            RebuildOptions::default(),
+            &RebuildOptions::default(),
             &[],
             false,
         );
@@ -338,7 +388,7 @@ mod tests {
             install_bootloader: true,
             ..RebuildOptions::default()
         };
-        let cmd = cmd_activation("/nix/store/x-system", "boot", options, &[], true);
+        let cmd = cmd_activation("/nix/store/x-system", "boot", &options, &[], true);
         assert_eq!(&cmd[..3], ["sudo", "env", "NIXOS_INSTALL_BOOTLOADER=1"]);
         assert_eq!(cmd.last().map(String::as_str), Some("boot"));
     }
@@ -349,7 +399,7 @@ mod tests {
             install_bootloader: true,
             ..RebuildOptions::default()
         };
-        let cmd = cmd_activation("/nix/store/x-system", "test", options, &[], true);
+        let cmd = cmd_activation("/nix/store/x-system", "test", &options, &[], true);
         assert!(
             !cmd.iter()
                 .any(|arg| arg.contains("NIXOS_INSTALL_BOOTLOADER"))
@@ -390,7 +440,7 @@ mod tests {
             systemd_run: true,
             ..RebuildOptions::default()
         };
-        let cmd = cmd_activation("/nix/store/x-system", "test", options, &["--pipe"], true);
+        let cmd = cmd_activation("/nix/store/x-system", "test", &options, &["--pipe"], true);
         assert!(cmd.contains(&String::from("systemd-run")), "{cmd:?}");
         assert!(cmd.contains(&String::from("--pipe")), "{cmd:?}");
     }
@@ -401,7 +451,7 @@ mod tests {
             systemd_run: true,
             ..RebuildOptions::default()
         };
-        let cmd = cmd_activation("/nix/store/x-system", "test", options, &["--pipe"], false);
+        let cmd = cmd_activation("/nix/store/x-system", "test", &options, &["--pipe"], false);
         assert!(!cmd.contains(&String::from("systemd-run")), "{cmd:?}");
     }
 
@@ -414,7 +464,7 @@ mod tests {
     fn rollback_links_the_profile_and_switches() {
         let runner = StubRunner::new();
         NixCli::new(&runner)
-            .rollback("/nix/store/x-system", RebuildOptions::default())
+            .rollback("/nix/store/x-system", &RebuildOptions::default())
             .expect("rollback");
     }
 
@@ -424,7 +474,7 @@ mod tests {
             StubRunner::new().with_run(|cmd| Ok(i32::from(cmd.iter().any(|arg| arg == "ln"))));
         assert_eq!(
             NixCli::new(&runner)
-                .rollback("/nix/store/x-system", RebuildOptions::default())
+                .rollback("/nix/store/x-system", &RebuildOptions::default())
                 .expect_err("link failure")
                 .to_string(),
             "Failed to roll back the system"
@@ -437,7 +487,7 @@ mod tests {
             StubRunner::new().with_run(|cmd| Err(Error::Io(std::io::Error::other(cmd.join(" ")))));
         assert!(
             NixCli::new(&runner)
-                .rollback("/nix/store/x-system", RebuildOptions::default())
+                .rollback("/nix/store/x-system", &RebuildOptions::default())
                 .is_err()
         );
     }
@@ -456,7 +506,7 @@ mod tests {
         });
         assert!(
             NixCli::with_profiles(&runner, dir)
-                .rollback("/nix/store/x-system", RebuildOptions::default())
+                .rollback("/nix/store/x-system", &RebuildOptions::default())
                 .is_err()
         );
         let links = calls
@@ -476,7 +526,7 @@ mod tests {
             StubRunner::new().with_run(|cmd| Ok(i32::from(cmd.iter().any(|arg| arg == "switch"))));
         assert!(
             NixCli::with_profiles(&runner, dir)
-                .rollback("/nix/store/x-system", RebuildOptions::default())
+                .rollback("/nix/store/x-system", &RebuildOptions::default())
                 .is_err()
         );
     }
@@ -492,7 +542,7 @@ mod tests {
         });
         assert!(
             NixCli::new(&runner)
-                .rollback("/nix/store/x-system", RebuildOptions::default())
+                .rollback("/nix/store/x-system", &RebuildOptions::default())
                 .is_err()
         );
     }
@@ -570,7 +620,7 @@ mod tests {
         };
         assert_eq!(
             NixCli::new(&runner)
-                .build_system("/repo", "host", options)
+                .build_system("/repo", "host", &options)
                 .expect("build"),
             "/nix/store/x-system"
         );
@@ -581,7 +631,7 @@ mod tests {
         let runner = StubRunner::new().with_capture(|_| Ok((0, String::from("/nix/store/y\n"))));
         assert_eq!(
             NixCli::new(&runner)
-                .build_system("/repo", "host", RebuildOptions::default())
+                .build_system("/repo", "host", &RebuildOptions::default())
                 .expect("build"),
             "/nix/store/y"
         );
@@ -592,7 +642,7 @@ mod tests {
         let runner = StubRunner::new().with_capture(|_| Ok((1, String::new())));
         assert_eq!(
             NixCli::new(&runner)
-                .build_system("/repo", "host", RebuildOptions::default())
+                .build_system("/repo", "host", &RebuildOptions::default())
                 .expect_err("failed build")
                 .to_string(),
             "NixOS rebuild failed"
@@ -604,7 +654,7 @@ mod tests {
         let runner = StubRunner::new().with_capture(|_| Ok((0, String::new())));
         assert!(
             NixCli::new(&runner)
-                .build_system("/repo", "host", RebuildOptions::default())
+                .build_system("/repo", "host", &RebuildOptions::default())
                 .is_err()
         );
     }
@@ -615,7 +665,7 @@ mod tests {
         let dry = crate::infra::dry_run::DryRunRunner::new(&runner);
         assert_eq!(
             NixCli::new(&dry)
-                .build_system("/repo", "host", RebuildOptions::default())
+                .build_system("/repo", "host", &RebuildOptions::default())
                 .expect("preview"),
             "/nix/store/<toplevel>"
         );
@@ -626,7 +676,7 @@ mod tests {
         let runner = StubRunner::new();
         assert_eq!(
             NixCli::new(&runner)
-                .activate("/nix/store/missing", RebuildOptions::default())
+                .activate("/nix/store/missing", &RebuildOptions::default())
                 .expect_err("missing switch")
                 .to_string(),
             "Failed to activate the new generation"
@@ -638,7 +688,7 @@ mod tests {
         let runner = StubRunner::new();
         assert_eq!(
             NixCli::new(&runner)
-                .activate(&toplevel("switch"), RebuildOptions::default())
+                .activate(&toplevel("switch"), &RebuildOptions::default())
                 .expect("activation"),
             Activation::Switched
         );
@@ -650,7 +700,7 @@ mod tests {
             StubRunner::new().with_run(|cmd| Ok(i32::from(cmd.iter().any(|a| a == "test"))));
         assert_eq!(
             NixCli::new(&runner)
-                .activate(&toplevel("failed"), RebuildOptions::default())
+                .activate(&toplevel("failed"), &RebuildOptions::default())
                 .expect_err("failed activation")
                 .to_string(),
             "Failed to activate the new generation"
@@ -667,7 +717,7 @@ mod tests {
         };
         assert_eq!(
             NixCli::new(&runner)
-                .activate(&toplevel("continue"), options)
+                .activate(&toplevel("continue"), &options)
                 .expect("activation"),
             Activation::FailedButBooted
         );
@@ -679,7 +729,7 @@ mod tests {
             StubRunner::new().with_run(|cmd| Ok(i32::from(cmd.iter().any(|a| a == "--profile"))));
         assert!(
             NixCli::new(&runner)
-                .activate(&toplevel("profile"), RebuildOptions::default())
+                .activate(&toplevel("profile"), &RebuildOptions::default())
                 .is_err()
         );
     }
@@ -690,7 +740,7 @@ mod tests {
             .with_capture(|_| Err(crate::domain::error::Error::Io(std::io::Error::other("x"))));
         assert_eq!(
             NixCli::new(&runner)
-                .activate(&toplevel("probe"), RebuildOptions::default())
+                .activate(&toplevel("probe"), &RebuildOptions::default())
                 .expect("activation"),
             Activation::Switched
         );
@@ -703,7 +753,7 @@ mod tests {
             .with_capture(|_| Err(Error::Io(std::io::Error::other("preview"))));
         assert!(
             NixCli::new(&runner)
-                .build_system("/repo", "host", RebuildOptions::default())
+                .build_system("/repo", "host", &RebuildOptions::default())
                 .is_err()
         );
     }
@@ -718,7 +768,7 @@ mod tests {
         };
         assert!(
             NixCli::new(&runner)
-                .build_system("/repo", "host", options)
+                .build_system("/repo", "host", &options)
                 .is_err()
         );
     }
@@ -729,7 +779,7 @@ mod tests {
             StubRunner::new().with_capture(|_| Err(Error::Io(std::io::Error::other("capture"))));
         assert!(
             NixCli::new(&runner)
-                .build_system("/repo", "host", RebuildOptions::default())
+                .build_system("/repo", "host", &RebuildOptions::default())
                 .is_err()
         );
     }
@@ -739,7 +789,7 @@ mod tests {
         let runner = StubRunner::new().with_run(|_| Err(Error::Io(std::io::Error::other("run"))));
         assert!(
             NixCli::new(&runner)
-                .activate(&toplevel("run-error"), RebuildOptions::default())
+                .activate(&toplevel("run-error"), &RebuildOptions::default())
                 .is_err()
         );
     }
@@ -755,7 +805,7 @@ mod tests {
         });
         assert!(
             NixCli::new(&runner)
-                .activate(&toplevel("profile-run"), RebuildOptions::default())
+                .activate(&toplevel("profile-run"), &RebuildOptions::default())
                 .is_err()
         );
     }
@@ -771,7 +821,7 @@ mod tests {
         });
         assert!(
             NixCli::new(&runner)
-                .activate(&toplevel("boot-run"), RebuildOptions::default())
+                .activate(&toplevel("boot-run"), &RebuildOptions::default())
                 .is_err()
         );
     }
@@ -782,7 +832,7 @@ mod tests {
             StubRunner::new().with_run(|cmd| Ok(i32::from(cmd.iter().any(|arg| arg == "boot"))));
         assert_eq!(
             NixCli::new(&runner)
-                .activate(&toplevel("boot-error"), RebuildOptions::default())
+                .activate(&toplevel("boot-error"), &RebuildOptions::default())
                 .expect_err("boot failure")
                 .to_string(),
             "Failed to activate the new generation"

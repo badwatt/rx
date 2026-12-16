@@ -98,7 +98,7 @@ impl Nix for NixCli<'_> {
         &self,
         repo: &str,
         hostname: &str,
-        options: RebuildOptions,
+        options: &RebuildOptions,
     ) -> Result<String, Error> {
         let command = cmd_build_toplevel(repo, hostname, DRY_RUN_TOPLEVEL, options);
         if self.runner.is_dry_run() {
@@ -121,7 +121,7 @@ impl Nix for NixCli<'_> {
         diff::system_diff(toplevel, full)
     }
 
-    fn activate(&self, toplevel: &str, options: RebuildOptions) -> Result<Activation, Error> {
+    fn activate(&self, toplevel: &str, options: &RebuildOptions) -> Result<Activation, Error> {
         let switch = format!("{toplevel}/bin/switch-to-configuration");
         if !self.runner.is_dry_run() && !std::path::Path::new(&switch).exists() {
             return Err(Error::ActivateFailed);
@@ -160,7 +160,7 @@ impl Nix for NixCli<'_> {
         diff::rollback_target(&self.profiles, target)
     }
 
-    fn rollback(&self, generation: &str, options: RebuildOptions) -> Result<(), Error> {
+    fn rollback(&self, generation: &str, options: &RebuildOptions) -> Result<(), Error> {
         let previous = std::fs::read_link(self.profiles.join("system"))
             .map(|link| self.profiles.join(link))
             .ok();

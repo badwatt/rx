@@ -19,7 +19,7 @@ pub(crate) fn run(
     ui.title("NixOS Rebuild")?;
     let options = config.rebuild_options();
     ui.progress(State::Working, "Rebuilding the system")?;
-    let toplevel = nix.build_system(&config.repo, hostname, options)?;
+    let toplevel = nix.build_system(&config.repo, hostname, &options)?;
     if options.diff {
         ui.output(&nix.diff_system(&toplevel, options.diff_full)?)?;
     }
@@ -30,7 +30,7 @@ pub(crate) fn run(
         config.dry_run,
         "Activating the configuration",
         &mut || {
-            activation = Some(nix.activate(&toplevel, options)?);
+            activation = Some(nix.activate(&toplevel, &options)?);
             Ok(())
         },
     )?;

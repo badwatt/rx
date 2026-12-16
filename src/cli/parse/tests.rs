@@ -342,6 +342,80 @@ fn parse_update_long_sets_update() {
 }
 
 #[test]
+fn parse_keep_going_sets_the_flag() {
+    let mut buf = Vec::new();
+    let mut expected = default_config();
+    expected.keep_going = true;
+    assert_eq!(
+        parse(&args(&["rx", "--keep-going"]), &mut buf),
+        Intent::Run(Box::new(expected))
+    );
+}
+
+#[test]
+fn parse_fallback_repair_and_flake_config_set_their_flags() {
+    let mut buf = Vec::new();
+    let mut expected = default_config();
+    expected.fallback = true;
+    expected.repair = true;
+    expected.flake_settings = true;
+    assert_eq!(
+        parse(
+            &args(&["rx", "--fallback", "--repair", "--accept-flake-config"]),
+            &mut buf
+        ),
+        Intent::Run(Box::new(expected))
+    );
+}
+
+#[test]
+fn parse_builders_sets_the_specification() {
+    let mut buf = Vec::new();
+    let mut expected = default_config();
+    expected.builders = Some(String::from("ssh://builder x86_64-linux"));
+    assert_eq!(
+        parse(
+            &args(&["rx", "--builders", "ssh://builder x86_64-linux"]),
+            &mut buf
+        ),
+        Intent::Run(Box::new(expected))
+    );
+}
+
+#[test]
+fn parse_builders_without_a_value_returns_error() {
+    let mut buf = Vec::new();
+    assert_eq!(
+        parse(&args(&["rx", "--builders"]), &mut buf),
+        Intent::Invalid
+    );
+}
+
+#[test]
+fn parse_builders_rejects_an_empty_specification() {
+    let mut buf = Vec::new();
+    assert_eq!(
+        parse(&args(&["rx", "--builders", " "]), &mut buf),
+        Intent::Invalid
+    );
+}
+
+#[test]
+fn parse_double_dash_collects_the_nix_arguments() {
+    let mut buf = Vec::new();
+    let mut expected = default_config();
+    expected.extra_args = vec![
+        String::from("--option"),
+        String::from("x"),
+        String::from("1"),
+    ];
+    assert_eq!(
+        parse(&args(&["rx", "--", "--option", "x", "1"]), &mut buf),
+        Intent::Run(Box::new(expected))
+    );
+}
+
+#[test]
 fn parse_keep_since_sets_the_age() {
     let mut buf = Vec::new();
     let mut expected = default_config();
