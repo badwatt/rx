@@ -110,6 +110,7 @@ _rx() {
         '(-u --update)'{-u,--update}'[update flake inputs first]' \
         '--update-command[replace nix flake update]:command:' \
         '(-d --diff)'{-d,--diff}'[show the closure diff]' \
+        '--diff=[show the hidden packages too]:mode:(full)' \
         '(-y --yes)'{-y,--yes}'[assume yes for all prompts]' \
         '--only[run only these steps]:steps:(pull flake stage rebuild cleanup diff)' \
         '--dry-run[print commands without executing them]' \
@@ -133,6 +134,7 @@ complete -c rx -s c -l cores -d 'cap nix cores' -r
 complete -c rx -s u -l update -d 'update flake inputs first'
 complete -c rx -l update-command -d 'replace nix flake update' -r
 complete -c rx -s d -l diff -d 'show the closure diff'
+complete -c rx -l diff -d 'show the hidden packages too' -r -f -a "full"
 complete -c rx -s y -l yes -d 'assume yes for all prompts'
 complete -c rx -l only -d 'run only these steps' -r -f -a "pull flake stage rebuild cleanup diff"
 complete -c rx -l dry-run -d 'print commands without executing them'

@@ -98,7 +98,7 @@ fn execute(
     }
 
     if config.runs(Step::Diff) {
-        steps::diff::run(nix, ui)?;
+        steps::diff::run(nix, ui, config.diff_full())?;
     }
 
     Ok(Outcome::Finished)

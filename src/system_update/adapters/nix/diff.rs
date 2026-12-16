@@ -7,8 +7,9 @@ use crate::domain::error::Error;
 ///
 /// Both generations are snapshotted from the local store database, so the diff
 /// describes what the last switch changed instead of a slice of
-/// `nix profile diff-closures` output.
-pub(super) fn closure_diff(dir: &Path) -> Result<String, Error> {
+/// `nix profile diff-closures` output. `full` also lists the packages `dix`
+/// hides by default.
+pub(super) fn closure_diff(dir: &Path, full: bool) -> Result<String, Error> {
     let (old, new) = newest_generations(dir)?;
     let store = dix::Store::open();
     let old = store
@@ -18,7 +19,7 @@ pub(super) fn closure_diff(dir: &Path) -> Result<String, Error> {
         .query_snapshot_document(&new)
         .map_err(|_| Error::DiffFailed)?;
     let report = dix::diff_store_snapshots(&old.snapshot, &new.snapshot);
-    Ok(render(&old.path, &new.path, &report))
+    Ok(render(&old.path, &new.path, &report, full))
 }
 
 /// The two newest `system-<n>-link` entries in `dir`, oldest first.
@@ -50,21 +51,38 @@ fn generation_number(name: &std::ffi::OsStr) -> Option<u64> {
 }
 
 /// The report with `<<<`/`>>>` headers naming the compared generations.
-fn render(old: &dix::StorePath, new: &dix::StorePath, report: &dix::DiffReport) -> String {
+fn render(
+    old: &dix::StorePath,
+    new: &dix::StorePath,
+    report: &dix::DiffReport,
+    full: bool,
+) -> String {
+    use yansi::Paint as _;
+
     let mut out = String::new();
     // Only `fmt::Write` into a `String`, which cannot fail.
-    writeln!(&mut out, "<<< {}", old.as_str()).expect("writing to a String cannot fail");
-    writeln!(&mut out, ">>> {}", new.as_str()).expect("writing to a String cannot fail");
-    let hidden = dix::write_diff_report(&mut out, report, dix::RenderOptions::default())
+    writeln!(&mut out, "{} {}", "<<<".bold(), old.as_str())
         .expect("writing to a String cannot fail");
+    writeln!(&mut out, "{} {}", ">>>".bold(), new.as_str())
+        .expect("writing to a String cannot fail");
+    let options = dix::RenderOptions {
+        full,
+        ..dix::RenderOptions::default()
+    };
+    let hidden =
+        dix::write_diff_report(&mut out, report, options).expect("writing to a String cannot fail");
     if hidden > 0 {
-        writeln!(
-            &mut out,
-            "{hidden} package change(s) hidden: same version, size delta under 1 MiB"
-        )
-        .expect("writing to a String cannot fail");
+        out.push_str(&hidden_note(hidden));
     }
     out
+}
+
+/// The note `dix` writes for the packages it hides, spelled for rx's flag.
+fn hidden_note(hidden: usize) -> String {
+    use yansi::Paint as _;
+
+    let hint = "(--diff=full to show)".dim();
+    format!("\n{}: {} hidden {hint}\n", "NOTE".bold(), hidden.yellow())
 }
 
 #[cfg(test)]
@@ -191,9 +209,11 @@ pub(super) mod tests {
     #[test]
     fn closure_diff_compares_the_two_newest_generations() {
         let dir = profiles_dir("diff", &[1, 2]);
-        let rendered = closure_diff(&dir).expect("closure diff");
-        assert!(rendered.starts_with("<<< /nix/store/"), "{rendered}");
-        assert!(rendered.contains(">>> /nix/store/"), "{rendered}");
+        let rendered = closure_diff(&dir, false).expect("closure diff");
+        // yansi styles the headers, so the text around them is asserted apart.
+        assert!(rendered.contains("<<<"), "{rendered}");
+        assert!(rendered.contains(">>>"), "{rendered}");
+        assert!(rendered.contains("/nix/store/"), "{rendered}");
     }
 
     #[test]
@@ -202,7 +222,7 @@ pub(super) mod tests {
         std::fs::remove_file(dir.join("system-1-link")).expect("drop the older link");
         std::fs::write(dir.join("system-1-link"), "").expect("write a bogus generation");
         assert_eq!(
-            closure_diff(&dir)
+            closure_diff(&dir, false)
                 .expect_err("a regular file is not a store path")
                 .to_string(),
             "Failed to compute closure diff"
@@ -215,7 +235,7 @@ pub(super) mod tests {
         std::fs::remove_file(dir.join("system-2-link")).expect("drop the newest link");
         std::fs::write(dir.join("system-2-link"), "").expect("write a bogus generation");
         assert_eq!(
-            closure_diff(&dir)
+            closure_diff(&dir, false)
                 .expect_err("the newest generation is not a store path")
                 .to_string(),
             "Failed to compute closure diff"
@@ -226,11 +246,27 @@ pub(super) mod tests {
     fn render_notes_the_package_changes_it_hides() {
         // Same name, different hash, size delta under the 1 MiB threshold: dix
         // renders the sizes but hides the package line.
-        let old = snapshot(&store_package("0123456789abcdef0123456789abcdef"), 100);
-        let new = snapshot(&store_package("fedcba9876543210fedcba9876543210"), 9_000);
+        let (old, new) = hidden_pair();
         let report = dix::diff_store_snapshots(&old.snapshot, &new.snapshot);
-        let rendered = render(&old.path, &new.path, &report);
+        let rendered = render(&old.path, &new.path, &report, false);
         assert!(rendered.contains("hidden"), "{rendered}");
+        assert!(rendered.contains("--diff=full to show"), "{rendered}");
+    }
+
+    #[test]
+    fn render_shows_every_package_in_full_mode() {
+        let (old, new) = hidden_pair();
+        let report = dix::diff_store_snapshots(&old.snapshot, &new.snapshot);
+        let rendered = render(&old.path, &new.path, &report, true);
+        assert!(!rendered.contains("hidden"), "{rendered}");
+        assert!(rendered.contains("source"), "{rendered}");
+    }
+
+    fn hidden_pair() -> (dix::SnapshotDocument, dix::SnapshotDocument) {
+        (
+            snapshot(&store_package("0123456789abcdef0123456789abcdef"), 100),
+            snapshot(&store_package("fedcba9876543210fedcba9876543210"), 9_000),
+        )
     }
 
     fn store_package(hash: &str) -> dix::StorePath {
@@ -257,9 +293,9 @@ pub(super) mod tests {
         let runner = StubRunner::new();
         let nix = NixCli::with_profiles(&runner, dir);
         assert!(
-            nix.diff_closures()
+            nix.diff_closures(false)
                 .expect("closure diff through the adapter")
-                .starts_with("<<< /nix/store/")
+                .contains("/nix/store/")
         );
     }
 }
