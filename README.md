@@ -111,6 +111,8 @@ rx --rom=false       # rebuild without ROM
 | `--repair`      |       | Verify and repair store paths                     | `false`       |
 | `--accept-flake-config` | | Trust the flake's `nixConfig`                | `false`       |
 | `--builders`    |       | Extra build machines (`ssh://host x86_64-linux`)   | —             |
+| `--specialisation` |    | Activate that specialisation of the built system  | booted one    |
+| `--no-specialisation` | | Ignore the specialisation the system booted      | `false`       |
 | `--`            |       | Pass the rest to `nix build` verbatim             | —             |
 | `--rollback`    |       | Switch back to the previous generation           | —             |
 | `--rollback-to` |       | Switch back to generation `N`                    | —             |

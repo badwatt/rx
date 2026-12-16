@@ -57,6 +57,10 @@ pub(crate) struct RebuildOptions {
     pub(crate) builders: Option<String>,
     /// Arguments after `--`, passed to `nix build` verbatim.
     pub(crate) extra_args: Vec<String>,
+    /// `--specialisation`: activate this specialisation of the built system.
+    pub(crate) specialisation: Option<String>,
+    /// `--no-specialisation`: ignore the booted specialisation.
+    pub(crate) no_specialisation: bool,
 }
 
 /// Which steps a run performs.
@@ -139,6 +143,10 @@ pub(crate) struct Config {
     pub(crate) builders: Option<String>,
     /// Arguments after `--`, passed to `nix build` verbatim.
     pub(crate) extra_args: Vec<String>,
+    /// `--specialisation`: activate this specialisation of the built system.
+    pub(crate) specialisation: Option<String>,
+    /// `--no-specialisation`: ignore the booted specialisation.
+    pub(crate) no_specialisation: bool,
     /// `--keep-since`: delete generations older than this many days.
     pub(crate) keep_since: Option<u32>,
     /// `--rollback` / `--rollback-to`: switch back to another generation
@@ -287,6 +295,8 @@ impl Config {
             flake_config: self.flake_settings,
             builders: self.builders.clone(),
             extra_args: self.extra_args.clone(),
+            specialisation: self.specialisation.clone(),
+            no_specialisation: self.no_specialisation,
         }
     }
 }
@@ -318,6 +328,8 @@ mod tests {
             flake_settings: false,
             builders: None,
             extra_args: Vec::new(),
+            specialisation: None,
+            no_specialisation: false,
             rollback: Rollback::No,
 
             jobs: None,

@@ -341,6 +341,8 @@ fn default_config() -> Config {
         flake_settings: false,
         builders: None,
         extra_args: Vec::new(),
+        specialisation: None,
+        no_specialisation: false,
         rollback: Rollback::No,
 
         jobs: None,
@@ -743,6 +745,8 @@ fn run_rebuild_pipes_through_rom_when_configured() {
         flake_settings: false,
         builders: None,
         extra_args: Vec::new(),
+        specialisation: None,
+        no_specialisation: false,
         rollback: Rollback::No,
 
         ..default_config()
