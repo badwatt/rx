@@ -1,6 +1,15 @@
 use crate::domain::config::RebuildOptions;
 use crate::domain::error::Error;
 
+/// What the activation managed to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Activation {
+    /// The system switched and the generation reached the bootloader.
+    Switched,
+    /// Activation failed, but the generation was added to the bootloader.
+    FailedButBooted,
+}
+
 /// Driven port: Nix / NixOS operations.
 pub(crate) trait Nix {
     /// Update the flake inputs for `repo`.
@@ -8,16 +17,17 @@ pub(crate) trait Nix {
     /// `command` replaces the default `nix flake update` when the user
     /// configured one; it runs at the repo root.
     fn update(&self, repo: &str, command: Option<&[String]>) -> Result<(), Error>;
-    /// Rebuild and switch the system for `hostname`.
-    ///
-    /// `rom` selects the embedded ROM log monitor for this rebuild.
-    fn rebuild(
+    /// Build the system toplevel for `hostname`, returning its store path.
+    fn build_system(
         &self,
         repo: &str,
         hostname: &str,
         options: RebuildOptions,
-        rom: bool,
-    ) -> Result<(), Error>;
+    ) -> Result<String, Error>;
+    /// Diff the running system against the built `toplevel`.
+    fn diff_system(&self, toplevel: &str, full: bool) -> Result<String, Error>;
+    /// Activate `toplevel`: switch now, then add it to the bootloader.
+    fn activate(&self, toplevel: &str, options: RebuildOptions) -> Result<Activation, Error>;
     /// Whether the next elevated command will ask for a sudo password.
     fn password_pending(&self) -> Result<bool, Error>;
     /// Prompt for and cache the sudo credentials now, so a later elevated

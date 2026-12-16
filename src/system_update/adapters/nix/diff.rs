@@ -3,6 +3,14 @@ use std::path::{Path, PathBuf};
 
 use crate::domain::error::Error;
 
+/// The running system, which a rebuild replaces.
+const CURRENT_SYSTEM: &str = "/run/current-system";
+
+/// The closure diff between the running system and `new`.
+pub(super) fn system_diff(new: &str, full: bool) -> Result<String, Error> {
+    diff_paths(Path::new(CURRENT_SYSTEM), Path::new(new), full)
+}
+
 /// Render the closure diff between the two newest system generations in `dir`.
 ///
 /// Both generations are snapshotted from the local store database, so the diff
@@ -11,12 +19,17 @@ use crate::domain::error::Error;
 /// hides by default.
 pub(super) fn closure_diff(dir: &Path, full: bool) -> Result<String, Error> {
     let (old, new) = newest_generations(dir)?;
+    diff_paths(&old, &new, full)
+}
+
+/// Snapshot both paths from the local store and render their diff.
+fn diff_paths(old: &Path, new: &Path, full: bool) -> Result<String, Error> {
     let store = dix::Store::open();
     let old = store
-        .query_snapshot_document(&old)
+        .query_snapshot_document(old)
         .map_err(|_| Error::DiffFailed)?;
     let new = store
-        .query_snapshot_document(&new)
+        .query_snapshot_document(new)
         .map_err(|_| Error::DiffFailed)?;
     let report = dix::diff_store_snapshots(&old.snapshot, &new.snapshot);
     Ok(render(&old.path, &new.path, &report, full))

@@ -1,21 +1,7 @@
 //! Argv builders for the nix commands; pure, so they are tested without
 //! spawning anything.
 
-use super::RebuildFlavor;
-
 use crate::domain::config::RebuildOptions;
-
-/// Capability probe for the installed `nixos-rebuild`.
-///
-/// `--elevate` only exists in the `-ng` rewrite, and `list-generations` is
-/// read-only, so exit code 0 means `-ng`.
-pub(super) fn rebuild_probe() -> Vec<String> {
-    vec![
-        "nixos-rebuild".into(),
-        "--elevate=none".into(),
-        "list-generations".into(),
-    ]
-}
 
 /// `sudo -n true`: succeeds only when sudo would not ask for a password.
 pub(super) fn sudo_probe() -> Vec<String> {
@@ -41,51 +27,6 @@ pub(super) fn cmd_update(repo: &str) -> Vec<String> {
         "--flake".into(),
         repo.into(),
     ]
-}
-
-/// `nixos-rebuild switch <flavor flags> --flake <repo>#<hostname> --show-trace`
-/// plus any parallelism caps.
-pub(super) fn cmd_rebuild(
-    repo: &str,
-    hostname: &str,
-    flavor: RebuildFlavor,
-    options: RebuildOptions,
-    rom: bool,
-) -> Vec<String> {
-    let flake = format!("{repo}#{hostname}");
-    let mut cmd = match flavor {
-        RebuildFlavor::Ng => vec![
-            "nixos-rebuild".into(),
-            "switch".into(),
-            "--elevate=sudo".into(),
-            "--no-reexec".into(),
-            "--flake".into(),
-            flake,
-            "--show-trace".into(),
-        ],
-        RebuildFlavor::Classic => vec![
-            "sudo".into(),
-            "nixos-rebuild".into(),
-            "switch".into(),
-            "--fast".into(),
-            "--flake".into(),
-            flake,
-            "--show-trace".into(),
-        ],
-    };
-    if let Some(jobs) = options.jobs {
-        cmd.push("--max-jobs".into());
-        cmd.push(jobs.to_string());
-    }
-    if let Some(cores) = options.cores {
-        cmd.push("--cores".into());
-        cmd.push(cores.to_string());
-    }
-    if rom {
-        cmd.push("--log-format".into());
-        cmd.push("internal-json".into());
-    }
-    cmd
 }
 
 /// `/nix/var/nix/profiles/system`: the profile the bootloader reads.
@@ -158,13 +99,14 @@ pub(super) fn cmd_activation(
     action: &str,
     options: RebuildOptions,
     output: &[&str],
+    has_systemd: bool,
 ) -> Vec<String> {
     let mut cmd = vec![String::from("sudo")];
     if options.install_bootloader && action == "boot" {
         cmd.push(String::from("env"));
         cmd.push(String::from("NIXOS_INSTALL_BOOTLOADER=1"));
     }
-    if options.systemd_run && std::path::Path::new("/run/systemd/system").is_dir() {
+    if options.systemd_run && has_systemd {
         cmd.push(String::from("systemd-run"));
         cmd.extend(UNIT_ARGS.iter().map(|arg| String::from(*arg)));
         cmd.extend(output.iter().map(|arg| String::from(*arg)));
@@ -179,10 +121,19 @@ pub(super) fn cmd_systemd_run_version() -> Vec<String> {
     vec![String::from("systemd-run"), String::from("--version")]
 }
 
-/// The output flags `systemd-run` needs for `version`.
+/// The output flags `systemd-run` needs for `version`, or none when activation
+/// runs outside a transient unit.
 ///
 /// `--pipe` ties the unit to the caller, so a dropped session kills activation
 /// midway; `--output=cat` (systemd 261+) avoids that.
+pub(super) fn systemd_run_args(has_systemd: bool, version: &str) -> &'static [&'static str] {
+    if !has_systemd {
+        return &[];
+    }
+    systemd_run_output(Some(version))
+}
+
+/// The output flags `systemd-run` needs for `version`.
 pub(super) fn systemd_run_output(version: Option<&str>) -> &'static [&'static str] {
     const CAT: &[&str] = &["--wait", "--verbose", "--output=cat"];
     const PIPE: &[&str] = &["--pipe"];
@@ -226,18 +177,11 @@ mod tests {
     use super::*;
     use crate::domain::error::Error;
     use crate::system_update::adapters::nix::{NixCli, refresh_sudo_ticket, spawn_keep_alive};
+    use crate::system_update::ports::nix::Activation;
     use crate::system_update::ports::nix::Nix as _;
     use crate::test_support::StubRunner;
     use std::cell::RefCell;
     use std::rc::Rc;
-
-    #[test]
-    fn rebuild_probe_argv() {
-        assert_eq!(
-            rebuild_probe(),
-            vec!["nixos-rebuild", "--elevate=none", "list-generations"]
-        );
-    }
 
     #[test]
     fn sudo_probe_argv() {
@@ -259,80 +203,6 @@ mod tests {
         assert_eq!(
             cmd_update("/repo"),
             vec!["nix", "flake", "update", "--flake", "/repo"]
-        );
-    }
-
-    #[test]
-    fn cmd_rebuild_ng_argv() {
-        assert_eq!(
-            cmd_rebuild(
-                "/repo",
-                "host",
-                RebuildFlavor::Ng,
-                RebuildOptions::default(),
-                true
-            ),
-            vec![
-                "nixos-rebuild",
-                "switch",
-                "--elevate=sudo",
-                "--no-reexec",
-                "--flake",
-                "/repo#host",
-                "--show-trace",
-                "--log-format",
-                "internal-json"
-            ]
-        );
-    }
-
-    #[test]
-    fn cmd_rebuild_classic_argv() {
-        assert_eq!(
-            cmd_rebuild(
-                "/repo",
-                "host",
-                RebuildFlavor::Classic,
-                RebuildOptions::default(),
-                false
-            ),
-            vec![
-                "sudo",
-                "nixos-rebuild",
-                "switch",
-                "--fast",
-                "--flake",
-                "/repo#host",
-                "--show-trace"
-            ]
-        );
-    }
-
-    #[test]
-    fn cmd_rebuild_appends_parallelism_caps() {
-        let options = RebuildOptions {
-            jobs: Some(2),
-            cores: Some(4),
-            ..RebuildOptions::default()
-        };
-        let cmd = cmd_rebuild("/repo", "host", RebuildFlavor::Ng, options, true);
-        assert_eq!(
-            cmd,
-            vec![
-                "nixos-rebuild",
-                "switch",
-                "--elevate=sudo",
-                "--no-reexec",
-                "--flake",
-                "/repo#host",
-                "--show-trace",
-                "--max-jobs",
-                "2",
-                "--cores",
-                "4",
-                "--log-format",
-                "internal-json"
-            ]
         );
     }
 
@@ -411,6 +281,7 @@ mod tests {
             "test",
             RebuildOptions::default(),
             &[],
+            false,
         );
         assert_eq!(
             cmd,
@@ -428,7 +299,7 @@ mod tests {
             install_bootloader: true,
             ..RebuildOptions::default()
         };
-        let cmd = cmd_activation("/nix/store/x-system", "boot", options, &[]);
+        let cmd = cmd_activation("/nix/store/x-system", "boot", options, &[], true);
         assert_eq!(&cmd[..3], ["sudo", "env", "NIXOS_INSTALL_BOOTLOADER=1"]);
         assert_eq!(cmd.last().map(String::as_str), Some("boot"));
     }
@@ -439,7 +310,7 @@ mod tests {
             install_bootloader: true,
             ..RebuildOptions::default()
         };
-        let cmd = cmd_activation("/nix/store/x-system", "test", options, &[]);
+        let cmd = cmd_activation("/nix/store/x-system", "test", options, &[], true);
         assert!(
             !cmd.iter()
                 .any(|arg| arg.contains("NIXOS_INSTALL_BOOTLOADER"))
@@ -462,6 +333,40 @@ mod tests {
     }
 
     #[test]
+    fn systemd_run_args_are_empty_without_systemd() {
+        assert_eq!(systemd_run_args(false, "systemd 261"), [""; 0]);
+    }
+
+    #[test]
+    fn systemd_run_args_use_the_version_with_systemd() {
+        assert_eq!(
+            systemd_run_args(true, "systemd 261"),
+            ["--wait", "--verbose", "--output=cat"]
+        );
+    }
+
+    #[test]
+    fn cmd_activation_wraps_systemd_run_when_available() {
+        let options = RebuildOptions {
+            systemd_run: true,
+            ..RebuildOptions::default()
+        };
+        let cmd = cmd_activation("/nix/store/x-system", "test", options, &["--pipe"], true);
+        assert!(cmd.contains(&String::from("systemd-run")), "{cmd:?}");
+        assert!(cmd.contains(&String::from("--pipe")), "{cmd:?}");
+    }
+
+    #[test]
+    fn cmd_activation_skips_systemd_run_without_it() {
+        let options = RebuildOptions {
+            systemd_run: true,
+            ..RebuildOptions::default()
+        };
+        let cmd = cmd_activation("/nix/store/x-system", "test", options, &["--pipe"], false);
+        assert!(!cmd.contains(&String::from("systemd-run")), "{cmd:?}");
+    }
+
+    #[test]
     fn cmd_systemd_run_version_argv() {
         assert_eq!(cmd_systemd_run_version(), vec!["systemd-run", "--version"]);
     }
@@ -469,6 +374,257 @@ mod tests {
     #[test]
     fn cmd_collect_garbage_argv() {
         assert_eq!(cmd_collect_garbage(), vec!["sudo", "nix", "store", "gc"]);
+    }
+
+    /// A toplevel directory that looks like a built system.
+    fn toplevel(name: &str) -> String {
+        let dir = std::env::temp_dir().join(format!("rx-toplevel-{name}-{}", std::process::id()));
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).expect("create the toplevel bin directory");
+        std::fs::write(bin.join("switch-to-configuration"), "")
+            .expect("write the activation switch");
+        dir.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn build_system_reads_the_toplevel_from_stdout() {
+        let runner = StubRunner::new()
+            .with_capture_monitored(|_| Ok((0, String::from("/nix/store/x-system\n"))));
+        let options = RebuildOptions {
+            rom: true,
+            ..RebuildOptions::default()
+        };
+        assert_eq!(
+            NixCli::new(&runner)
+                .build_system("/repo", "host", options)
+                .expect("build"),
+            "/nix/store/x-system"
+        );
+    }
+
+    #[test]
+    fn build_system_uses_capture_without_rom() {
+        let runner = StubRunner::new().with_capture(|_| Ok((0, String::from("/nix/store/y\n"))));
+        assert_eq!(
+            NixCli::new(&runner)
+                .build_system("/repo", "host", RebuildOptions::default())
+                .expect("build"),
+            "/nix/store/y"
+        );
+    }
+
+    #[test]
+    fn build_system_errs_on_a_failing_build() {
+        let runner = StubRunner::new().with_capture(|_| Ok((1, String::new())));
+        assert_eq!(
+            NixCli::new(&runner)
+                .build_system("/repo", "host", RebuildOptions::default())
+                .expect_err("failed build")
+                .to_string(),
+            "NixOS rebuild failed"
+        );
+    }
+
+    #[test]
+    fn build_system_errs_without_an_output_path() {
+        let runner = StubRunner::new().with_capture(|_| Ok((0, String::new())));
+        assert!(
+            NixCli::new(&runner)
+                .build_system("/repo", "host", RebuildOptions::default())
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn build_system_previews_on_a_dry_run() {
+        let runner = StubRunner::new();
+        let dry = crate::infra::dry_run::DryRunRunner::new(&runner);
+        assert_eq!(
+            NixCli::new(&dry)
+                .build_system("/repo", "host", RebuildOptions::default())
+                .expect("preview"),
+            "/nix/store/<toplevel>"
+        );
+    }
+
+    #[test]
+    fn activate_rejects_a_toplevel_without_the_switch() {
+        let runner = StubRunner::new();
+        assert_eq!(
+            NixCli::new(&runner)
+                .activate("/nix/store/missing", RebuildOptions::default())
+                .expect_err("missing switch")
+                .to_string(),
+            "Failed to activate the new generation"
+        );
+    }
+
+    #[test]
+    fn activate_switches_sets_the_profile_and_boots() {
+        let runner = StubRunner::new();
+        assert_eq!(
+            NixCli::new(&runner)
+                .activate(&toplevel("switch"), RebuildOptions::default())
+                .expect("activation"),
+            Activation::Switched
+        );
+    }
+
+    #[test]
+    fn activate_stops_when_the_switch_fails() {
+        let runner =
+            StubRunner::new().with_run(|cmd| Ok(i32::from(cmd.iter().any(|a| a == "test"))));
+        assert_eq!(
+            NixCli::new(&runner)
+                .activate(&toplevel("failed"), RebuildOptions::default())
+                .expect_err("failed activation")
+                .to_string(),
+            "Failed to activate the new generation"
+        );
+    }
+
+    #[test]
+    fn activate_boots_anyway_when_asked_to_continue() {
+        let runner =
+            StubRunner::new().with_run(|cmd| Ok(i32::from(cmd.iter().any(|a| a == "test"))));
+        let options = RebuildOptions {
+            continue_on_activation_failure: true,
+            ..RebuildOptions::default()
+        };
+        assert_eq!(
+            NixCli::new(&runner)
+                .activate(&toplevel("continue"), options)
+                .expect("activation"),
+            Activation::FailedButBooted
+        );
+    }
+
+    #[test]
+    fn activate_surfaces_a_profile_error() {
+        let runner =
+            StubRunner::new().with_run(|cmd| Ok(i32::from(cmd.iter().any(|a| a == "--profile"))));
+        assert!(
+            NixCli::new(&runner)
+                .activate(&toplevel("profile"), RebuildOptions::default())
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn activate_falls_back_when_the_version_probe_fails() {
+        let runner = StubRunner::new()
+            .with_capture(|_| Err(crate::domain::error::Error::Io(std::io::Error::other("x"))));
+        assert_eq!(
+            NixCli::new(&runner)
+                .activate(&toplevel("probe"), RebuildOptions::default())
+                .expect("activation"),
+            Activation::Switched
+        );
+    }
+
+    #[test]
+    fn run_reports_a_dry_run_build_failure() {
+        let runner = StubRunner::new()
+            .with_is_dry_run(true)
+            .with_capture(|_| Err(Error::Io(std::io::Error::other("preview"))));
+        assert!(
+            NixCli::new(&runner)
+                .build_system("/repo", "host", RebuildOptions::default())
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn build_system_surfaces_a_monitor_error() {
+        let runner = StubRunner::new()
+            .with_capture_monitored(|_| Err(Error::Io(std::io::Error::other("monitor"))));
+        let options = RebuildOptions {
+            rom: true,
+            ..RebuildOptions::default()
+        };
+        assert!(
+            NixCli::new(&runner)
+                .build_system("/repo", "host", options)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn build_system_surfaces_a_capture_error() {
+        let runner =
+            StubRunner::new().with_capture(|_| Err(Error::Io(std::io::Error::other("capture"))));
+        assert!(
+            NixCli::new(&runner)
+                .build_system("/repo", "host", RebuildOptions::default())
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn activate_surfaces_a_run_error() {
+        let runner = StubRunner::new().with_run(|_| Err(Error::Io(std::io::Error::other("run"))));
+        assert!(
+            NixCli::new(&runner)
+                .activate(&toplevel("run-error"), RebuildOptions::default())
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn activate_surfaces_a_profile_run_error() {
+        let runner = StubRunner::new().with_run(|cmd| {
+            if cmd.iter().any(|arg| arg == "--profile") {
+                Err(Error::Io(std::io::Error::other("profile")))
+            } else {
+                Ok(0)
+            }
+        });
+        assert!(
+            NixCli::new(&runner)
+                .activate(&toplevel("profile-run"), RebuildOptions::default())
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn activate_surfaces_a_boot_run_error() {
+        let runner = StubRunner::new().with_run(|cmd| {
+            if cmd.iter().any(|arg| arg == "boot") {
+                Err(Error::Io(std::io::Error::other("boot")))
+            } else {
+                Ok(0)
+            }
+        });
+        assert!(
+            NixCli::new(&runner)
+                .activate(&toplevel("boot-run"), RebuildOptions::default())
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn activate_surfaces_a_boot_error() {
+        let runner =
+            StubRunner::new().with_run(|cmd| Ok(i32::from(cmd.iter().any(|arg| arg == "boot"))));
+        assert_eq!(
+            NixCli::new(&runner)
+                .activate(&toplevel("boot-error"), RebuildOptions::default())
+                .expect_err("boot failure")
+                .to_string(),
+            "Failed to activate the new generation"
+        );
+    }
+
+    #[test]
+    fn diff_system_reports_a_store_error() {
+        let runner = StubRunner::new();
+        assert_eq!(
+            NixCli::new(&runner)
+                .diff_system("/nix/store/missing-system", false)
+                .expect_err("missing store path")
+                .to_string(),
+            "Failed to compute closure diff"
+        );
     }
 
     #[test]
@@ -586,124 +742,6 @@ mod tests {
         let runner = StubRunner::new().with_run(|_| Err(Error::Io(std::io::Error::other("x"))));
         let err = NixCli::new(&runner)
             .update("/repo", None)
-            .expect_err("run error");
-        assert!(err.to_string().contains("IO error"));
-    }
-
-    #[test]
-    fn rebuild_ok_and_probes_ng_by_default() {
-        let runner = StubRunner::new();
-        assert!(
-            NixCli::new(&runner)
-                .rebuild("/repo", "host", RebuildOptions::default(), false)
-                .is_ok()
-        );
-    }
-
-    #[test]
-    fn rebuild_ng_uses_elevate_and_no_reexec() {
-        let seen = Rc::new(RefCell::new(Vec::new()));
-        let recorder = Rc::clone(&seen);
-        let runner = StubRunner::new().with_run(move |cmd| {
-            recorder.borrow_mut().extend_from_slice(cmd);
-            Ok(0)
-        });
-        assert!(
-            NixCli::new(&runner)
-                .rebuild("/repo", "host", RebuildOptions::default(), false)
-                .is_ok()
-        );
-        let joined = seen.borrow().join(" ");
-        assert!(joined.contains("--elevate=sudo"));
-        assert!(joined.contains("--no-reexec"));
-    }
-
-    #[test]
-    fn rebuild_classic_uses_sudo_and_fast() {
-        let seen = Rc::new(RefCell::new(Vec::new()));
-        let recorder = Rc::clone(&seen);
-        let runner = StubRunner::new()
-            .with_probe(|_| Ok(1))
-            .with_run(move |cmd| {
-                recorder.borrow_mut().extend_from_slice(cmd);
-                Ok(0)
-            });
-        assert!(
-            NixCli::new(&runner)
-                .rebuild("/repo", "host", RebuildOptions::default(), false)
-                .is_ok()
-        );
-        let joined = seen.borrow().join(" ");
-        assert!(joined.contains("sudo"));
-        assert!(joined.contains("--fast"));
-    }
-
-    #[test]
-    fn rebuild_classic_when_probe_errors() {
-        let runner = StubRunner::new().with_probe(|_| Err(Error::Io(std::io::Error::other("x"))));
-        assert!(
-            NixCli::new(&runner)
-                .rebuild("/repo", "host", RebuildOptions::default(), false)
-                .is_ok()
-        );
-    }
-
-    #[test]
-    fn rebuild_uses_embedded_rom_when_enabled() {
-        let seen = Rc::new(RefCell::new(Vec::new()));
-        let recorder = Rc::clone(&seen);
-        let runner = StubRunner::new().with_capture_monitored(move |cmd| {
-            recorder.borrow_mut().extend_from_slice(cmd);
-            Ok((0, String::new()))
-        });
-        assert!(
-            NixCli::new(&runner)
-                .rebuild("/repo", "host", RebuildOptions::default(), true)
-                .is_ok()
-        );
-        assert!(seen.borrow().iter().any(|arg| arg == "--log-format"));
-    }
-
-    #[test]
-    fn rebuild_skips_embedded_rom_when_disabled() {
-        let seen = Rc::new(RefCell::new(Vec::new()));
-        let recorder = Rc::clone(&seen);
-        let runner = StubRunner::new().with_run(move |cmd| {
-            recorder.borrow_mut().extend_from_slice(cmd);
-            Ok(0)
-        });
-        assert!(
-            NixCli::new(&runner)
-                .rebuild("/repo", "host", RebuildOptions::default(), false)
-                .is_ok()
-        );
-        assert!(!seen.borrow().iter().any(|arg| arg == "--log-format"));
-    }
-
-    #[test]
-    fn rebuild_rom_runner_error_propagates() {
-        let runner = StubRunner::new()
-            .with_capture_monitored(|_| Err(Error::Io(std::io::Error::other("x"))));
-        let err = NixCli::new(&runner)
-            .rebuild("/repo", "host", RebuildOptions::default(), true)
-            .expect_err("run error");
-        assert!(err.to_string().contains("IO error"));
-    }
-
-    #[test]
-    fn rebuild_errs_on_nonzero() {
-        let runner = StubRunner::new().with_run(|_| Ok(1));
-        let err = NixCli::new(&runner)
-            .rebuild("/repo", "host", RebuildOptions::default(), false)
-            .expect_err("rebuild failure");
-        assert_eq!(err.to_string(), "NixOS rebuild failed");
-    }
-
-    #[test]
-    fn rebuild_propagates_run_error() {
-        let runner = StubRunner::new().with_run(|_| Err(Error::Io(std::io::Error::other("x"))));
-        let err = NixCli::new(&runner)
-            .rebuild("/repo", "host", RebuildOptions::default(), false)
             .expect_err("run error");
         assert!(err.to_string().contains("IO error"));
     }

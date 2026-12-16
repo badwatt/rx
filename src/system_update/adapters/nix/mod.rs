@@ -11,13 +11,16 @@ mod argv;
 mod diff;
 
 use self::argv::{
-    cmd_collect_garbage, cmd_prune, cmd_rebuild, cmd_update, rebuild_probe, sudo_keep_alive,
-    sudo_probe, sudo_validate,
+    cmd_activation, cmd_build_toplevel, cmd_collect_garbage, cmd_prune, cmd_set_profile,
+    cmd_systemd_run_version, cmd_update, sudo_keep_alive, sudo_probe, sudo_validate,
 };
-use crate::system_update::ports::nix::Nix;
+use crate::system_update::ports::nix::{Activation, Nix};
 
 /// Directory holding the NixOS system generations the diff compares.
 const PROFILES_DIR: &str = "/nix/var/nix/profiles";
+
+/// Stand-in toplevel for `--dry-run`, which never builds one.
+const DRY_RUN_TOPLEVEL: &str = "/nix/store/<toplevel>";
 
 /// How often the background thread renews the cached sudo credentials.
 const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(60);
@@ -46,17 +49,6 @@ fn refresh_sudo_ticket() -> bool {
     ProcessRunner.probe(&sudo_keep_alive()).ok() == Some(0)
 }
 
-/// Which `nixos-rebuild` implementation is installed.
-///
-/// The classic shell script elevates the whole command and skips the
-/// self-rebuild re-exec with `--fast`; the `-ng` rewrite elevates only the
-/// activation with `--elevate=sudo` and spells the skip `--no-reexec`.
-#[derive(Debug, PartialEq, Clone, Copy)]
-enum RebuildFlavor {
-    Classic,
-    Ng,
-}
-
 /// [`Nix`] adapter backed by the `nix` / `nixos-rebuild` CLIs.
 pub(crate) struct NixCli<'a> {
     runner: &'a dyn CommandRunner,
@@ -77,15 +69,18 @@ impl<'a> NixCli<'a> {
         Self { runner, profiles }
     }
 
-    /// Probe the installed `nixos-rebuild`: exit code 0 means the `-ng`
-    /// rewrite. Any other outcome (non-zero, spawn error) is conservatively
-    /// treated as classic.
-    fn detect_flavor(&self) -> RebuildFlavor {
-        if matches!(self.runner.probe(&rebuild_probe()), Ok(0)) {
-            RebuildFlavor::Ng
-        } else {
-            RebuildFlavor::Classic
+    /// The `systemd-run` output flags for the installed systemd, or none when
+    /// activation runs outside a transient unit.
+    fn systemd_run_output(&self) -> &'static [&'static str] {
+        let has_systemd = std::path::Path::new("/run/systemd/system").is_dir();
+        if !has_systemd || self.runner.is_dry_run() {
+            return argv::systemd_run_args(false, "");
         }
+        let version = self
+            .runner
+            .capture(&cmd_systemd_run_version())
+            .map_or_else(|_| String::new(), |(_, output)| output);
+        argv::systemd_run_args(true, &version)
     }
 }
 
@@ -98,21 +93,66 @@ impl Nix for NixCli<'_> {
         ensure_success(status, Error::FlakeUpdateFailed)
     }
 
-    fn rebuild(
+    fn build_system(
         &self,
         repo: &str,
         hostname: &str,
         options: RebuildOptions,
-        rom: bool,
-    ) -> Result<(), Error> {
-        let flavor = self.detect_flavor();
-        let command = cmd_rebuild(repo, hostname, flavor, options, rom);
-        let status = if rom {
-            self.runner.capture_monitored(&command)?.0
+    ) -> Result<String, Error> {
+        let command = cmd_build_toplevel(repo, hostname, DRY_RUN_TOPLEVEL, options);
+        if self.runner.is_dry_run() {
+            // The preview echoes the build; there is no path to read back.
+            self.runner.capture(&command)?;
+            return Ok(String::from(DRY_RUN_TOPLEVEL));
+        }
+        let out_link = std::env::temp_dir().join(format!("rx-system-{}", std::process::id()));
+        let command = cmd_build_toplevel(repo, hostname, &out_link.to_string_lossy(), options);
+        let (status, stdout) = if options.rom {
+            self.runner.capture_monitored(&command)?
         } else {
-            self.runner.run(&command)?
+            self.runner.capture(&command)?
         };
-        ensure_success(status, Error::RebuildFailed)
+        ensure_success(status, Error::RebuildFailed)?;
+        first_line(&stdout).ok_or(Error::RebuildFailed)
+    }
+
+    fn diff_system(&self, toplevel: &str, full: bool) -> Result<String, Error> {
+        diff::system_diff(toplevel, full)
+    }
+
+    fn activate(&self, toplevel: &str, options: RebuildOptions) -> Result<Activation, Error> {
+        let switch = format!("{toplevel}/bin/switch-to-configuration");
+        if !self.runner.is_dry_run() && !std::path::Path::new(&switch).exists() {
+            return Err(Error::ActivateFailed);
+        }
+        let output = self.systemd_run_output();
+        let has_systemd = std::path::Path::new("/run/systemd/system").is_dir();
+        let status = self.runner.run(&cmd_activation(
+            toplevel,
+            "test",
+            options,
+            output,
+            has_systemd,
+        ))?;
+        let activated = status == 0;
+        if !activated && !options.continue_on_activation_failure {
+            return Err(Error::ActivateFailed);
+        }
+        let profile = self.runner.run(&cmd_set_profile(toplevel))?;
+        ensure_success(profile, Error::ActivateFailed)?;
+        let boot = self.runner.run(&cmd_activation(
+            toplevel,
+            "boot",
+            options,
+            output,
+            has_systemd,
+        ))?;
+        ensure_success(boot, Error::ActivateFailed)?;
+        Ok(if activated {
+            Activation::Switched
+        } else {
+            Activation::FailedButBooted
+        })
     }
 
     fn password_pending(&self) -> Result<bool, Error> {
@@ -150,4 +190,13 @@ impl Nix for NixCli<'_> {
         }
         diff::closure_diff(&self.profiles, full)
     }
+}
+
+/// The first non-empty line of `output`, trimmed.
+fn first_line(output: &str) -> Option<String> {
+    output
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(str::to_owned)
 }

@@ -64,6 +64,10 @@ impl CommandRunner for ProcessRunner {
         capture_monitored_cmd(cmd)
     }
 
+    fn is_dry_run(&self) -> bool {
+        false
+    }
+
     fn run_with_env(&self, cmd: &[String], var: &str, value: &str) -> Result<i32, Error> {
         run_cmd_env(cmd, var, value)
     }
@@ -1325,6 +1329,11 @@ mod tests {
             let result = result.expect("monitor with completed child");
             assert_eq!(result.failed, mode != "io-default", "{mode}");
         }
+    }
+
+    #[test]
+    fn process_runner_is_not_a_dry_run() {
+        assert!(!ProcessRunner.is_dry_run());
     }
 
     #[test]

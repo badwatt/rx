@@ -12,6 +12,8 @@ pub(crate) enum Error {
     NotAGitRepo,
     FlakeUpdateFailed,
     RebuildFailed,
+    /// Activation of the built generation failed.
+    ActivateFailed,
     /// `sudo -v` failed: the user refused or could not enter the password.
     PasswordFailed,
     HostnameUnknown,
@@ -31,6 +33,7 @@ impl fmt::Display for Error {
             Error::NotAGitRepo => write!(f, "Repository is not a git working tree"),
             Error::FlakeUpdateFailed => write!(f, "Failed to update flake inputs"),
             Error::RebuildFailed => write!(f, "NixOS rebuild failed"),
+            Error::ActivateFailed => write!(f, "Failed to activate the new generation"),
             Error::PasswordFailed => write!(f, "Failed to obtain sudo credentials"),
             Error::HostnameUnknown => {
                 write!(f, "Could not determine hostname; pass --hostname")
@@ -53,6 +56,7 @@ impl std::error::Error for Error {
             | Error::NotAGitRepo
             | Error::FlakeUpdateFailed
             | Error::RebuildFailed
+            | Error::ActivateFailed
             | Error::PasswordFailed
             | Error::HostnameUnknown
             | Error::CleanupFailed
@@ -131,6 +135,14 @@ mod tests {
     }
 
     #[test]
+    fn display_activate_failed_matches_literal() {
+        assert_eq!(
+            Error::ActivateFailed.to_string(),
+            "Failed to activate the new generation"
+        );
+    }
+
+    #[test]
     fn display_cleanup_failed_matches_literal() {
         assert_eq!(Error::CleanupFailed.to_string(), "Cleanup failed");
     }
@@ -177,6 +189,7 @@ mod tests {
         assert!(std::error::Error::source(&Error::NotAGitRepo).is_none());
         assert!(std::error::Error::source(&Error::FlakeUpdateFailed).is_none());
         assert!(std::error::Error::source(&Error::RebuildFailed).is_none());
+        assert!(std::error::Error::source(&Error::ActivateFailed).is_none());
         assert!(std::error::Error::source(&Error::HostnameUnknown).is_none());
         assert!(std::error::Error::source(&Error::CleanupFailed).is_none());
         assert!(std::error::Error::source(&Error::GitAddFailed).is_none());
