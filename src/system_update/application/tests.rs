@@ -96,6 +96,14 @@ fn ok_prune(_: u8) -> Result<(), Error> {
     clippy::unnecessary_wraps,
     reason = "mock must match the port trait signature"
 )]
+fn ok_prune_older(_: u32) -> Result<(), Error> {
+    Ok(())
+}
+
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "mock must match the port trait signature"
+)]
 fn ok_gc() -> Result<(), Error> {
     Ok(())
 }
@@ -170,6 +178,7 @@ type RollbackFn = Box<dyn Fn(&str, RebuildOptions) -> Result<(), Error>>;
 type PendingFn = Box<dyn Fn() -> Result<bool, Error>>;
 type RefreshFn = Box<dyn Fn() -> Result<(), Error>>;
 type PruneFn = Box<dyn Fn(u8) -> Result<(), Error>>;
+type PruneOlderFn = Box<dyn Fn(u32) -> Result<(), Error>>;
 type GcFn = Box<dyn Fn() -> Result<(), Error>>;
 type DiffFn = Box<dyn Fn() -> Result<String, Error>>;
 
@@ -183,6 +192,7 @@ struct MockNix {
     password_pending: PendingFn,
     refresh_credentials: RefreshFn,
     prune: PruneFn,
+    prune_older: PruneOlderFn,
     gc: GcFn,
     diff: DiffFn,
 }
@@ -220,6 +230,9 @@ impl Nix for MockNix {
     fn prune(&self, keep: u8) -> Result<(), Error> {
         (self.prune)(keep)
     }
+    fn prune_older(&self, days: u32) -> Result<(), Error> {
+        (self.prune_older)(days)
+    }
     fn collect_garbage(&self) -> Result<(), Error> {
         (self.gc)()
     }
@@ -240,6 +253,7 @@ impl Default for MockNix {
             password_pending: Box::new(no_password_pending),
             refresh_credentials: Box::new(ok_gc),
             prune: Box::new(ok_prune),
+            prune_older: Box::new(ok_prune_older),
             gc: Box::new(ok_gc),
             diff: Box::new(no_diff),
         }
@@ -320,6 +334,7 @@ fn default_config() -> Config {
         install_bootloader: false,
         no_systemd_run: false,
         continue_on_activation_failure: false,
+        keep_since: None,
         rollback: Rollback::No,
 
         jobs: None,
@@ -715,6 +730,7 @@ fn run_rebuild_pipes_through_rom_when_configured() {
         install_bootloader: false,
         no_systemd_run: false,
         continue_on_activation_failure: false,
+        keep_since: None,
         rollback: Rollback::No,
 
         ..default_config()
@@ -1286,6 +1302,54 @@ fn run_rollback_reports_an_output_error() {
         ..ok_ui(&Log::default())
     };
     assert!(run_ok(&config, &ui).is_err());
+}
+
+#[test]
+fn run_cleanup_prunes_by_age_when_configured() {
+    let log = Log::default();
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&calls);
+    let config = Config {
+        keep_since: Some(30),
+        ..default_config()
+    };
+    let nix = MockNix {
+        prune_older: Box::new(move |days| {
+            seen.borrow_mut().push(days);
+            Ok(())
+        }),
+        ..MockNix::default()
+    };
+    run(&config, &MockRepo::default(), &nix, &ok_ui(&log)).expect("cleanup");
+    assert_eq!(*calls.borrow(), vec![30]);
+}
+
+#[test]
+fn run_cleanup_keeps_by_age_with_the_default_port() {
+    let config = Config {
+        keep_since: Some(7),
+        ..default_config()
+    };
+    run(
+        &config,
+        &MockRepo::default(),
+        &MockNix::default(),
+        &ok_ui(&Log::default()),
+    )
+    .expect("cleanup");
+}
+
+#[test]
+fn run_cleanup_reports_a_prune_by_age_error() {
+    let config = Config {
+        keep_since: Some(30),
+        ..default_config()
+    };
+    let nix = MockNix {
+        prune_older: Box::new(|_| Err(Error::CleanupFailed)),
+        ..MockNix::default()
+    };
+    assert!(run(&config, &MockRepo::default(), &nix, &ok_ui(&Log::default())).is_err());
 }
 
 #[test]

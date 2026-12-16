@@ -105,6 +105,7 @@ rx --rom=false       # rebuild without ROM
 | `--install-bootloader` | | Install the bootloader during activation     | `false`       |
 | `--no-systemd-run` |    | Activate without a transient systemd unit        | `false`       |
 | `--continue-on-activation-failure` | | Boot the generation even if activation fails | `false` |
+| `--keep-since`  |       | Also delete generations older than `<days>d`       | —             |
 | `--rollback`    |       | Switch back to the previous generation           | —             |
 | `--rollback-to` |       | Switch back to generation `N`                    | —             |
 | `--yes`         | `-y`  | Assume yes for every prompt                       | `false`       |

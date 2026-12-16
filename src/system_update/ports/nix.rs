@@ -39,6 +39,8 @@ pub(crate) trait Nix {
     fn refresh_credentials(&self) -> Result<(), Error>;
     /// Delete old generations, keeping `keep`.
     fn prune(&self, keep: u8) -> Result<(), Error>;
+    /// Delete generations older than `days`.
+    fn prune_older(&self, days: u32) -> Result<(), Error>;
     /// Free unreferenced store paths.
     fn collect_garbage(&self) -> Result<(), Error>;
     /// Render the closure diff between the two newest system generations.

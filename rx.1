@@ -31,6 +31,11 @@ detected from \fB/proc/sys/kernel/hostname\fR, \fB$HOSTNAME\fR or the
 .BR \-k ", " \-\-keep " " \fIN\fR
 Generations to keep during cleanup (1\-255). Default: \fB10\fR.
 .TP
+.BI \-\-keep\-since " " \fIDAYS\fR
+Also delete generations older than \fIDAYS\fRd, for example
+\fB\-\-keep\-since 30d\fR. The age never overrides \fB\-\-keep\fR: the newest
+\fIN\fR generations stay.
+.TP
 .BR \-j ", " \-\-jobs " " \fIN\fR
 Cap \fBnix\fR \fB\-\-max\-jobs\fR for the rebuild (1\-65535).
 .TP

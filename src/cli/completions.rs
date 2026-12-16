@@ -67,7 +67,7 @@ const BASH: &str = r#"# bash completion for rx
 _rx() {
     local cur words
     cur="${COMP_WORDS[COMP_CWORD]}"
-    words="--repo --hostname --keep --jobs --cores --update \
+    words="--repo --hostname --keep --keep-since --jobs --cores --update \
 --update-command --diff --yes --only --dry-run --rom --color --completions \
 --install-bootloader --no-systemd-run --continue-on-activation-failure \
 --rollback --rollback-to \
@@ -107,6 +107,7 @@ _rx() {
         '(-r --repo)'{-r,--repo}'[path to the dotfiles repo]:repo:_files -/' \
         '(-n --hostname)'{-n,--hostname}'[hostname for the flake attribute]:hostname:' \
         '(-k --keep)'{-k,--keep}'[generations to keep]:count:' \
+        '--keep-since[delete generations older than this]:days:' \
         '(-j --jobs)'{-j,--jobs}'[cap nix max-jobs]:count:' \
         '(-c --cores)'{-c,--cores}'[cap nix cores]:count:' \
         '(-u --update)'{-u,--update}'[update flake inputs first]' \
@@ -136,6 +137,7 @@ const FISH: &str = r#"# fish completion for rx
 complete -c rx -s r -l repo -d 'path to the dotfiles repo' -r -F
 complete -c rx -s n -l hostname -d 'hostname for the flake attribute' -r
 complete -c rx -s k -l keep -d 'generations to keep' -r
+complete -c rx -l keep-since -d 'delete generations older than this' -r
 complete -c rx -s j -l jobs -d 'cap nix max-jobs' -r
 complete -c rx -s c -l cores -d 'cap nix cores' -r
 complete -c rx -s u -l update -d 'update flake inputs first'
@@ -196,7 +198,7 @@ mod tests {
     #[test]
     fn every_script_completes_the_binary_every_flag_and_every_step() {
         let flags = parser_long_flags();
-        assert_eq!(flags.len(), 21);
+        assert_eq!(flags.len(), 22);
         for shell in Shell::ALL {
             let script = shell.script();
             assert!(script.contains("rx"));

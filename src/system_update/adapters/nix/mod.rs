@@ -12,8 +12,8 @@ mod diff;
 
 use self::argv::{
     cmd_activation, cmd_build_toplevel, cmd_collect_garbage, cmd_link_profile, cmd_prune,
-    cmd_set_profile, cmd_systemd_run_version, cmd_update, sudo_keep_alive, sudo_probe,
-    sudo_validate,
+    cmd_prune_older, cmd_set_profile, cmd_systemd_run_version, cmd_update, sudo_keep_alive,
+    sudo_probe, sudo_validate,
 };
 use crate::system_update::ports::nix::{Activation, Nix};
 
@@ -206,6 +206,11 @@ impl Nix for NixCli<'_> {
 
     fn prune(&self, keep: u8) -> Result<(), Error> {
         let status = self.runner.run(&cmd_prune(keep))?;
+        ensure_success(status, Error::CleanupFailed)
+    }
+
+    fn prune_older(&self, days: u32) -> Result<(), Error> {
+        let status = self.runner.run(&cmd_prune_older(days))?;
         ensure_success(status, Error::CleanupFailed)
     }
 

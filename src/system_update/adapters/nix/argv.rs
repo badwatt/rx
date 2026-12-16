@@ -178,6 +178,18 @@ pub(super) fn cmd_prune(keep: u8) -> Vec<String> {
     ]
 }
 
+/// `nix-env --profile … --delete-generations <days>d`.
+pub(super) fn cmd_prune_older(days: u32) -> Vec<String> {
+    vec![
+        "sudo".into(),
+        "nix-env".into(),
+        "--profile".into(),
+        SYSTEM_PROFILE.into(),
+        "--delete-generations".into(),
+        format!("{days}d"),
+    ]
+}
+
 /// `nix store gc` (modern replacement for `nix-collect-garbage`).
 pub(super) fn cmd_collect_garbage() -> Vec<String> {
     vec!["sudo".into(), "nix".into(), "store".into(), "gc".into()]
@@ -215,6 +227,21 @@ mod tests {
         assert_eq!(
             cmd_update("/repo"),
             vec!["nix", "flake", "update", "--flake", "/repo"]
+        );
+    }
+
+    #[test]
+    fn cmd_prune_older_argv() {
+        assert_eq!(
+            cmd_prune_older(30),
+            vec![
+                "sudo",
+                "nix-env",
+                "--profile",
+                "/nix/var/nix/profiles/system",
+                "--delete-generations",
+                "30d"
+            ]
         );
     }
 
@@ -495,6 +522,27 @@ mod tests {
                 "/nix/var/nix/profiles/system"
             ]
         );
+    }
+
+    #[test]
+    fn prune_older_ok_on_zero() {
+        NixCli::new(&StubRunner::new().with_run(|_| Ok(0)))
+            .prune_older(30)
+            .expect("prune by age");
+    }
+
+    #[test]
+    fn prune_older_errs_on_nonzero() {
+        let err = NixCli::new(&StubRunner::new().with_run(|_| Ok(1)))
+            .prune_older(30)
+            .expect_err("prune failure");
+        assert_eq!(err.to_string(), "Cleanup failed");
+    }
+
+    #[test]
+    fn prune_older_propagates_run_error() {
+        let runner = StubRunner::new().with_run(|_| Err(Error::Io(std::io::Error::other("x"))));
+        assert!(NixCli::new(&runner).prune_older(30).is_err());
     }
 
     #[test]

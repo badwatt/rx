@@ -124,6 +124,11 @@ fn parse_long<'a>(
             config.rollback = Rollback::To(parse_generation(value, writer)?);
             return Ok(consumed);
         }
+        "--keep-since" => {
+            let (value, consumed) = long_value(name, inline, args, i, writer)?;
+            config.keep_since = Some(parse_days(value, writer)?);
+            return Ok(consumed);
+        }
         "--rom" => {
             let (value, consumed) = long_value(name, inline, args, i, writer)?;
             config.rom = parse_bool(value, name, writer)?;
@@ -400,6 +405,25 @@ fn parse_command(value: &str, writer: &mut dyn Write) -> Result<Vec<String>, Int
         return Err(Intent::Invalid);
     }
     Ok(argv)
+}
+
+/// Parse a `--keep-since` age such as `30d`, in days.
+fn parse_days(value: &str, writer: &mut dyn Write) -> Result<u32, Intent> {
+    let Some(days) = value.strip_suffix('d') else {
+        write_parse_error(writer, &format!("Invalid age \"{value}\" (use <days>d)"));
+        return Err(Intent::Invalid);
+    };
+    match days.parse::<u32>() {
+        Ok(number) if number > 0 => Ok(number),
+        Ok(_) => {
+            write_parse_error(writer, "generations to keep by age must be > 0");
+            Err(Intent::Invalid)
+        }
+        Err(_) => {
+            write_parse_error(writer, &format!("Invalid age \"{value}\" (use <days>d)"));
+            Err(Intent::Invalid)
+        }
+    }
 }
 
 /// Parse a `--rollback-to` generation number, or report why it cannot be one.

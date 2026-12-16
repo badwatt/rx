@@ -342,6 +342,53 @@ fn parse_update_long_sets_update() {
 }
 
 #[test]
+fn parse_keep_since_sets_the_age() {
+    let mut buf = Vec::new();
+    let mut expected = default_config();
+    expected.keep_since = Some(30);
+    assert_eq!(
+        parse(&args(&["rx", "--keep-since", "30d"]), &mut buf),
+        Intent::Run(Box::new(expected))
+    );
+}
+
+#[test]
+fn parse_keep_since_without_a_value_returns_error() {
+    let mut buf = Vec::new();
+    assert_eq!(
+        parse(&args(&["rx", "--keep-since"]), &mut buf),
+        Intent::Invalid
+    );
+}
+
+#[test]
+fn parse_keep_since_rejects_a_missing_unit() {
+    let mut buf = Vec::new();
+    assert_eq!(
+        parse(&args(&["rx", "--keep-since", "30"]), &mut buf),
+        Intent::Invalid
+    );
+}
+
+#[test]
+fn parse_keep_since_rejects_zero() {
+    let mut buf = Vec::new();
+    assert_eq!(
+        parse(&args(&["rx", "--keep-since", "0d"]), &mut buf),
+        Intent::Invalid
+    );
+}
+
+#[test]
+fn parse_keep_since_rejects_a_non_number() {
+    let mut buf = Vec::new();
+    assert_eq!(
+        parse(&args(&["rx", "--keep-since", "xd"]), &mut buf),
+        Intent::Invalid
+    );
+}
+
+#[test]
 fn parse_rollback_targets_the_previous_generation() {
     let mut buf = Vec::new();
     let mut expected = default_config();

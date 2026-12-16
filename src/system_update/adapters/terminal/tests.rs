@@ -46,6 +46,7 @@ fn test_config() -> Config {
         install_bootloader: false,
         no_systemd_run: false,
         continue_on_activation_failure: false,
+        keep_since: None,
         rollback: Rollback::No,
 
         jobs: None,
@@ -263,6 +264,7 @@ fn print_config_renders_all_fields() {
         install_bootloader: false,
         no_systemd_run: false,
         continue_on_activation_failure: false,
+        keep_since: None,
         rollback: Rollback::No,
 
         jobs: None,

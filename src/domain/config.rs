@@ -115,6 +115,8 @@ pub(crate) struct Config {
     pub(crate) no_systemd_run: bool,
     /// `--continue-on-activation-failure`: still add the generation.
     pub(crate) continue_on_activation_failure: bool,
+    /// `--keep-since`: delete generations older than this many days.
+    pub(crate) keep_since: Option<u32>,
     /// `--rollback` / `--rollback-to`: switch back to another generation
     /// instead of running the update pipeline.
     pub(crate) rollback: Rollback,
@@ -166,6 +168,11 @@ impl Config {
         if let Rollback::To(0) = self.rollback {
             return Err(Error::InvalidConfig("generation must be > 0"));
         }
+        if self.keep_since == Some(0) {
+            return Err(Error::InvalidConfig(
+                "generations to keep by age must be > 0",
+            ));
+        }
         Ok(())
     }
 
@@ -190,6 +197,11 @@ impl Config {
     /// The generation a rollback targets, if any.
     pub(crate) fn rollback(&self) -> Rollback {
         self.rollback
+    }
+
+    /// `--keep-since`: generations older than this many days go away.
+    pub(crate) fn keep_since(&self) -> Option<u32> {
+        self.keep_since
     }
 
     /// Whether the closure diff lists the packages it hides by default.
@@ -269,6 +281,7 @@ mod tests {
             install_bootloader: false,
             no_systemd_run: false,
             continue_on_activation_failure: false,
+            keep_since: None,
             rollback: Rollback::No,
 
             jobs: None,
@@ -374,6 +387,23 @@ mod tests {
             config.validate().expect_err("generation 0").to_string(),
             "generation must be > 0"
         );
+    }
+
+    #[test]
+    fn validate_rejects_zero_days_on_a_keep_since() {
+        let config = Config {
+            keep_since: Some(0),
+            ..sample()
+        };
+        assert_eq!(
+            config.validate().expect_err("zero days").to_string(),
+            "generations to keep by age must be > 0"
+        );
+    }
+
+    #[test]
+    fn keep_since_defaults_to_none() {
+        assert_eq!(sample().keep_since(), None);
     }
 
     #[test]

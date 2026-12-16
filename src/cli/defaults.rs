@@ -20,6 +20,7 @@ pub(crate) fn default_config() -> Config {
         install_bootloader: false,
         no_systemd_run: false,
         continue_on_activation_failure: false,
+        keep_since: None,
         rollback: Rollback::No,
 
         jobs: None,
