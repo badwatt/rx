@@ -561,6 +561,139 @@ mod tests {
     }
 
     #[test]
+    fn activate_uses_a_named_specialisation() {
+        let base = toplevel("specialisation");
+        let spec = std::path::Path::new(&base).join("specialisation/gaming");
+        std::fs::create_dir_all(spec.join("bin")).expect("create the specialisation");
+        std::fs::write(spec.join("bin/switch-to-configuration"), "")
+            .expect("write the specialisation switch");
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let seen = Rc::clone(&calls);
+        let runner = StubRunner::new().with_run(move |cmd| {
+            seen.borrow_mut().push(cmd.join(" "));
+            Ok(0)
+        });
+        let options = RebuildOptions {
+            specialisation: Some(String::from("gaming")),
+            ..RebuildOptions::default()
+        };
+        assert_eq!(
+            NixCli::new(&runner)
+                .activate(&base, &options)
+                .expect("activation"),
+            Activation::Switched
+        );
+        let used_specialisation = calls
+            .borrow()
+            .iter()
+            .filter(|call| call.contains("specialisation/gaming"))
+            .count();
+        assert_eq!(
+            used_specialisation, 2,
+            "test and boot use the specialisation"
+        );
+    }
+
+    #[test]
+    fn activate_rejects_a_missing_named_specialisation() {
+        let runner = StubRunner::new();
+        let options = RebuildOptions {
+            specialisation: Some(String::from("nope")),
+            ..RebuildOptions::default()
+        };
+        assert_eq!(
+            NixCli::new(&runner)
+                .activate(&toplevel("no-spec"), &options)
+                .expect_err("missing specialisation")
+                .to_string(),
+            "The specialisation is not in the built configuration"
+        );
+    }
+
+    #[test]
+    fn activate_ignores_specialisations_when_asked_to() {
+        let base = toplevel("no-spec-flag");
+        let runner = StubRunner::new();
+        let options = RebuildOptions {
+            no_specialisation: true,
+            ..RebuildOptions::default()
+        };
+        assert_eq!(
+            NixCli::new(&runner)
+                .activate(&base, &options)
+                .expect("activation"),
+            Activation::Switched
+        );
+    }
+
+    #[test]
+    fn activate_follows_the_booted_specialisation() {
+        let base = toplevel("booted-spec");
+        let spec = std::path::Path::new(&base).join("specialisation/gaming");
+        std::fs::create_dir_all(spec.join("bin")).expect("create the specialisation");
+        std::fs::write(spec.join("bin/switch-to-configuration"), "")
+            .expect("write the specialisation switch");
+        let booted = std::env::temp_dir().join(format!("rx-booted-{}", std::process::id()));
+        std::fs::write(&booted, "gaming\n").expect("record the booted specialisation");
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let seen = Rc::clone(&calls);
+        let runner = StubRunner::new().with_run(move |cmd| {
+            seen.borrow_mut().push(cmd.join(" "));
+            Ok(0)
+        });
+        let nix = NixCli::with_paths(
+            &runner,
+            std::env::temp_dir().join("rx-profiles-unused"),
+            booted,
+        );
+        assert_eq!(
+            nix.activate(&base, &RebuildOptions::default())
+                .expect("activation"),
+            Activation::Switched
+        );
+        assert!(
+            calls
+                .borrow()
+                .iter()
+                .any(|call| call.contains("specialisation/gaming"))
+        );
+    }
+
+    #[test]
+    fn activate_falls_back_when_the_booted_specialisation_is_gone() {
+        let booted = std::env::temp_dir().join(format!("rx-booted-gone-{}", std::process::id()));
+        std::fs::write(&booted, "gone\n").expect("record the booted specialisation");
+        let runner = StubRunner::new();
+        let nix = NixCli::with_paths(
+            &runner,
+            std::env::temp_dir().join("rx-profiles-unused"),
+            booted,
+        );
+        assert_eq!(
+            nix.activate(&toplevel("booted-gone"), &RebuildOptions::default())
+                .expect("activation"),
+            Activation::Switched
+        );
+    }
+
+    #[test]
+    fn activate_ignores_an_empty_booted_specialisation() {
+        let booted = std::env::temp_dir().join(format!("rx-booted-empty-{}", std::process::id()));
+        std::fs::write(&booted, "\n").expect("record an empty specialisation");
+        let runner = StubRunner::new();
+        let nix = NixCli::with_paths(
+            &runner,
+            std::env::temp_dir().join("rx-profiles-unused"),
+            booted,
+        );
+        assert_eq!(
+            nix.activate(&toplevel("booted-empty"), &RebuildOptions::default())
+                .expect("activation"),
+            Activation::Switched
+        );
+    }
+
+    #[test]
     fn cmd_link_profile_argv() {
         assert_eq!(
             cmd_link_profile("/nix/var/nix/profiles/system-41-link"),

@@ -383,6 +383,46 @@ fn parse_builders_sets_the_specification() {
 }
 
 #[test]
+fn parse_specialisation_sets_the_name() {
+    let mut buf = Vec::new();
+    let mut expected = default_config();
+    expected.specialisation = Some(String::from("gaming"));
+    assert_eq!(
+        parse(&args(&["rx", "--specialisation", "gaming"]), &mut buf),
+        Intent::Run(Box::new(expected))
+    );
+}
+
+#[test]
+fn parse_specialisation_without_a_value_returns_error() {
+    let mut buf = Vec::new();
+    assert_eq!(
+        parse(&args(&["rx", "--specialisation"]), &mut buf),
+        Intent::Invalid
+    );
+}
+
+#[test]
+fn parse_specialisation_rejects_an_empty_name() {
+    let mut buf = Vec::new();
+    assert_eq!(
+        parse(&args(&["rx", "--specialisation", " "]), &mut buf),
+        Intent::Invalid
+    );
+}
+
+#[test]
+fn parse_no_specialisation_sets_the_flag() {
+    let mut buf = Vec::new();
+    let mut expected = default_config();
+    expected.no_specialisation = true;
+    assert_eq!(
+        parse(&args(&["rx", "--no-specialisation"]), &mut buf),
+        Intent::Run(Box::new(expected))
+    );
+}
+
+#[test]
 fn parse_builders_without_a_value_returns_error() {
     let mut buf = Vec::new();
     assert_eq!(

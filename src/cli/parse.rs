@@ -139,6 +139,11 @@ fn parse_long<'a>(
             config.builders = Some(parse_builders(value, writer)?);
             return Ok(consumed);
         }
+        "--specialisation" => {
+            let (value, consumed) = long_value(name, inline, args, i, writer)?;
+            config.specialisation = Some(parse_specialisation(value, writer)?);
+            return Ok(consumed);
+        }
         "--rom" => {
             let (value, consumed) = long_value(name, inline, args, i, writer)?;
             config.rom = parse_bool(value, name, writer)?;
@@ -218,6 +223,10 @@ fn parse_switch(name: &str, config: &mut Config, writer: &mut dyn Write) -> Resu
         }
         "--keep-going" => {
             config.keep_going = true;
+            Ok(0)
+        }
+        "--no-specialisation" => {
+            config.no_specialisation = true;
             Ok(0)
         }
         "--fallback" => {
@@ -431,6 +440,15 @@ fn parse_command(value: &str, writer: &mut dyn Write) -> Result<Vec<String>, Int
         return Err(Intent::Invalid);
     }
     Ok(argv)
+}
+
+/// Parse a `--specialisation` name, which cannot be empty.
+fn parse_specialisation(value: &str, writer: &mut dyn Write) -> Result<String, Intent> {
+    if value.trim().is_empty() {
+        write_parse_error(writer, "\"--specialisation\" flag requires a name");
+        return Err(Intent::Invalid);
+    }
+    Ok(value.to_owned())
 }
 
 /// Parse `--builders`, which needs a non-empty specification.

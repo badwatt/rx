@@ -71,6 +71,16 @@ unit. The unit is what keeps a dropped session from killing activation.
 Add the generation to the bootloader even when activation fails. Without it a
 failed activation aborts before the bootloader step.
 .TP
+.BI \-\-specialisation " " \fINAME\fR
+Activate \fINAME\fR, one of the specialisations of the built system. The
+bootloader still gets the base system, so every specialisation stays visible
+in it.
+.TP
+.B \-\-no\-specialisation
+Ignore the specialisation the running system booted and activate the base
+system. Without either flag, the booted specialisation is kept when the new
+build provides it, and the base system is used when it does not.
+.TP
 .B \-\-keep\-going
 Keep building the other derivations after one fails; the build still reports the
 failure at the end.

@@ -71,7 +71,7 @@ _rx() {
 --update-command --diff --yes --only --dry-run --rom --color --completions \
 --install-bootloader --no-systemd-run --continue-on-activation-failure \
 --rollback --rollback-to --keep-going --fallback --repair --accept-flake-config \
---builders \
+--builders --specialisation --no-specialisation \
 --help --version \
 -r -n -k -j -c -u -d -y -h -v"
 
@@ -131,6 +131,8 @@ _rx() {
         '--repair[verify and repair store paths]' \
         '--accept-flake-config[trust the flake nixConfig]' \
         '--builders[extra build machines]:spec:' \
+        '--specialisation[activate this specialisation]:name:' \
+        '--no-specialisation[ignore the booted specialisation]' \
         '(-h --help)'{-h,--help}'[print help]' \
         '(-v --version)'{-v,--version}'[print the version]'
 }
@@ -166,6 +168,8 @@ complete -c rx -l fallback -d 'build locally when substituters fail'
 complete -c rx -l repair -d 'verify and repair store paths'
 complete -c rx -l accept-flake-config -d 'trust the flake nixConfig'
 complete -c rx -l builders -d 'extra build machines' -r
+complete -c rx -l specialisation -d 'activate this specialisation' -r
+complete -c rx -l no-specialisation -d 'ignore the booted specialisation'
 complete -c rx -s h -l help -d 'print help'
 complete -c rx -s v -l version -d 'print the version'
 "#;
@@ -209,7 +213,7 @@ mod tests {
     #[test]
     fn every_script_completes_the_binary_every_flag_and_every_step() {
         let flags = parser_long_flags();
-        assert_eq!(flags.len(), 27);
+        assert_eq!(flags.len(), 29);
         for shell in Shell::ALL {
             let script = shell.script();
             assert!(script.contains("rx"));

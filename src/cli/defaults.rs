@@ -27,6 +27,8 @@ pub(crate) fn default_config() -> Config {
         flake_settings: false,
         builders: None,
         extra_args: Vec::new(),
+        specialisation: None,
+        no_specialisation: false,
         rollback: Rollback::No,
 
         jobs: None,

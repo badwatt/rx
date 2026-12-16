@@ -23,6 +23,9 @@ const PROFILES_DIR: &str = "/nix/var/nix/profiles";
 /// Stand-in toplevel for `--dry-run`, which never builds one.
 const DRY_RUN_TOPLEVEL: &str = "/nix/store/<toplevel>";
 
+/// The file a NixOS specialisation boot leaves behind.
+const BOOTED_SPECIALISATION: &str = "/etc/specialisation";
+
 /// How often the background thread renews the cached sudo credentials.
 const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(60);
 
@@ -54,6 +57,8 @@ fn refresh_sudo_ticket() -> bool {
 pub(crate) struct NixCli<'a> {
     runner: &'a dyn CommandRunner,
     profiles: PathBuf,
+    /// Where the running system records the specialisation it booted.
+    booted: PathBuf,
 }
 
 impl<'a> NixCli<'a> {
@@ -61,13 +66,66 @@ impl<'a> NixCli<'a> {
         Self {
             runner,
             profiles: PathBuf::from(PROFILES_DIR),
+            booted: PathBuf::from(BOOTED_SPECIALISATION),
         }
     }
 
     /// Diff the `system-<n>-link` generations found in `profiles`.
     #[cfg(test)]
     fn with_profiles(runner: &'a dyn CommandRunner, profiles: PathBuf) -> Self {
-        Self { runner, profiles }
+        Self {
+            runner,
+            profiles,
+            booted: PathBuf::from(BOOTED_SPECIALISATION),
+        }
+    }
+
+    /// Point both the profile directory and the booted-specialisation file at
+    /// fixtures, so the resolution logic is exercised without touching `/etc`.
+    #[cfg(test)]
+    fn with_paths(runner: &'a dyn CommandRunner, profiles: PathBuf, booted: PathBuf) -> Self {
+        Self {
+            runner,
+            profiles,
+            booted,
+        }
+    }
+
+    /// The path whose `switch-to-configuration` activates: the built system, or
+    /// one of its specialisations.
+    ///
+    /// A named specialisation that is not in the build is a user error; one
+    /// recorded by the running system falls back to the base system instead.
+    fn specialisation_target(
+        &self,
+        toplevel: &str,
+        options: &RebuildOptions,
+    ) -> Result<String, Error> {
+        if options.no_specialisation {
+            return Ok(String::from(toplevel));
+        }
+        let named = options.specialisation.clone();
+        let Some(name) = named.clone().or_else(|| self.booted_specialisation()) else {
+            return Ok(String::from(toplevel));
+        };
+        let target = format!("{toplevel}/specialisation/{name}");
+        if std::path::Path::new(&target).is_dir() {
+            return Ok(target);
+        }
+        if named.is_some() {
+            return Err(Error::SpecialisationUnknown);
+        }
+        Ok(String::from(toplevel))
+    }
+
+    /// The specialisation the running system booted, if any.
+    fn booted_specialisation(&self) -> Option<String> {
+        let raw = std::fs::read_to_string(&self.booted).ok()?;
+        let name = raw.trim();
+        if name.is_empty() {
+            return None;
+        }
+        Some(name.to_owned())
     }
 
     /// The `systemd-run` output flags for the installed systemd, or none when
@@ -122,14 +180,15 @@ impl Nix for NixCli<'_> {
     }
 
     fn activate(&self, toplevel: &str, options: &RebuildOptions) -> Result<Activation, Error> {
-        let switch = format!("{toplevel}/bin/switch-to-configuration");
+        let target = self.specialisation_target(toplevel, options)?;
+        let switch = format!("{target}/bin/switch-to-configuration");
         if !self.runner.is_dry_run() && !std::path::Path::new(&switch).exists() {
             return Err(Error::ActivateFailed);
         }
         let output = self.systemd_run_output();
         let has_systemd = std::path::Path::new("/run/systemd/system").is_dir();
         let status = self.runner.run(&cmd_activation(
-            toplevel,
+            &target,
             "test",
             options,
             output,
@@ -142,7 +201,7 @@ impl Nix for NixCli<'_> {
         let profile = self.runner.run(&cmd_set_profile(toplevel))?;
         ensure_success(profile, Error::ActivateFailed)?;
         let boot = self.runner.run(&cmd_activation(
-            toplevel,
+            &target,
             "boot",
             options,
             output,
