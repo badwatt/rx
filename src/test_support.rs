@@ -49,6 +49,7 @@ type CaptureMonitoredFn = Box<dyn Fn(&[String]) -> Result<(i32, String), Error>>
 type RunEnvFn = Box<dyn Fn(&[String], &str, &str) -> Result<i32, Error>>;
 type CaptureFn = Box<dyn Fn(&[String]) -> Result<(i32, String), Error>>;
 type ProbeFn = Box<dyn Fn(&[String]) -> Result<i32, Error>>;
+type IsDryRunFn = Box<dyn Fn() -> bool>;
 
 /// A [`CommandRunner`] whose operations can be overridden per test; the
 /// defaults succeed.
@@ -59,6 +60,7 @@ pub(crate) struct StubRunner {
     run_env: RunEnvFn,
     capture: CaptureFn,
     probe: ProbeFn,
+    is_dry_run: IsDryRunFn,
 }
 
 impl StubRunner {
@@ -70,7 +72,13 @@ impl StubRunner {
             run_env: Box::new(no_run_env),
             capture: Box::new(no_capture),
             probe: Box::new(no_probe),
+            is_dry_run: Box::new(not_dry_run),
         }
+    }
+
+    pub(crate) fn with_is_dry_run(mut self, dry: bool) -> Self {
+        self.is_dry_run = Box::new(move || dry);
+        self
     }
 
     pub(crate) fn with_run(
@@ -141,6 +149,9 @@ impl CommandRunner for StubRunner {
     fn probe(&self, cmd: &[String]) -> Result<i32, Error> {
         (self.probe)(cmd)
     }
+    fn is_dry_run(&self) -> bool {
+        (self.is_dry_run)()
+    }
 }
 
 #[expect(
@@ -157,6 +168,10 @@ fn no_run(_: &[String]) -> Result<i32, Error> {
 )]
 fn no_run_in(_: &str, _: &[String]) -> Result<i32, Error> {
     Ok(0)
+}
+
+fn not_dry_run() -> bool {
+    false
 }
 
 #[expect(

@@ -2,7 +2,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use super::*;
-use crate::domain::config::{BuildOptions, Pipeline, Step};
+use crate::domain::config::{Pipeline, RebuildOptions, Step};
+use crate::system_update::ports::nix::Activation;
 // ------------------------------------------------------------------
 // Named defaults (shared, so their branches merge across tests)
 // ------------------------------------------------------------------
@@ -43,8 +44,28 @@ fn ok_update(_: &str, _: Option<&[String]>) -> Result<(), Error> {
     clippy::unnecessary_wraps,
     reason = "mock must match the port trait signature"
 )]
-fn ok_rebuild(_: &str, _: &str, _: BuildOptions, _: bool) -> Result<(), Error> {
-    Ok(())
+fn ok_build(_: &str, _: &str, _: RebuildOptions) -> Result<String, Error> {
+    Ok(String::from("/nix/store/hash-nixos-system-host"))
+}
+
+fn build_errs(_: &str, _: &str, _: RebuildOptions) -> Result<String, Error> {
+    Err(Error::RebuildFailed)
+}
+
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "mock must match the port trait signature"
+)]
+fn ok_diff(_: &str, _: bool) -> Result<String, Error> {
+    Ok(String::from("<<< a\n>>> b\n"))
+}
+
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "mock must match the port trait signature"
+)]
+fn switched(_: &str, _: RebuildOptions) -> Result<Activation, Error> {
+    Ok(Activation::Switched)
 }
 
 #[expect(
@@ -81,10 +102,6 @@ fn no_password_pending() -> Result<bool, Error> {
 
 fn pull_errs(_: &str) -> Result<(), Error> {
     Err(Error::GitPullFailed)
-}
-
-fn rebuild_errs(_: &str, _: &str, _: BuildOptions, _: bool) -> Result<(), Error> {
-    Err(Error::RebuildFailed)
 }
 
 // ------------------------------------------------------------------
@@ -129,7 +146,9 @@ impl Default for MockRepo {
     }
 }
 
-type RebuildFn = Box<dyn Fn(&str, &str, BuildOptions, bool) -> Result<(), Error>>;
+type BuildFn = Box<dyn Fn(&str, &str, RebuildOptions) -> Result<String, Error>>;
+type DiffSystemFn = Box<dyn Fn(&str, bool) -> Result<String, Error>>;
+type ActivateFn = Box<dyn Fn(&str, RebuildOptions) -> Result<Activation, Error>>;
 type PendingFn = Box<dyn Fn() -> Result<bool, Error>>;
 type RefreshFn = Box<dyn Fn() -> Result<(), Error>>;
 type PruneFn = Box<dyn Fn(u8) -> Result<(), Error>>;
@@ -138,7 +157,9 @@ type DiffFn = Box<dyn Fn() -> Result<String, Error>>;
 
 struct MockNix {
     update: UpdateFn,
-    rebuild: RebuildFn,
+    build: BuildFn,
+    diff_system: DiffSystemFn,
+    activate: ActivateFn,
     password_pending: PendingFn,
     refresh_credentials: RefreshFn,
     prune: PruneFn,
@@ -150,14 +171,19 @@ impl Nix for MockNix {
     fn update(&self, repo: &str, command: Option<&[String]>) -> Result<(), Error> {
         (self.update)(repo, command)
     }
-    fn rebuild(
+    fn build_system(
         &self,
         repo: &str,
         hostname: &str,
-        options: BuildOptions,
-        rom: bool,
-    ) -> Result<(), Error> {
-        (self.rebuild)(repo, hostname, options, rom)
+        options: RebuildOptions,
+    ) -> Result<String, Error> {
+        (self.build)(repo, hostname, options)
+    }
+    fn diff_system(&self, toplevel: &str, full: bool) -> Result<String, Error> {
+        (self.diff_system)(toplevel, full)
+    }
+    fn activate(&self, toplevel: &str, options: RebuildOptions) -> Result<Activation, Error> {
+        (self.activate)(toplevel, options)
     }
     fn password_pending(&self) -> Result<bool, Error> {
         (self.password_pending)()
@@ -180,7 +206,9 @@ impl Default for MockNix {
     fn default() -> Self {
         Self {
             update: Box::new(ok_update),
-            rebuild: Box::new(ok_rebuild),
+            build: Box::new(ok_build),
+            diff_system: Box::new(ok_diff),
+            activate: Box::new(switched),
             password_pending: Box::new(no_password_pending),
             refresh_credentials: Box::new(ok_gc),
             prune: Box::new(ok_prune),
@@ -261,6 +289,9 @@ fn default_config() -> Config {
         dry_run: false,
         rom: true,
         diff_full: false,
+        install_bootloader: false,
+        no_systemd_run: false,
+        continue_on_activation_failure: false,
 
         jobs: None,
         cores: None,
@@ -479,7 +510,7 @@ fn run_stage_decline_aborts_before_rebuild() {
     let repo = repo_with_changes();
     // If the rebuild ran, this mock would fail the whole workflow.
     let nix = MockNix {
-        rebuild: Box::new(rebuild_errs),
+        build: Box::new(build_errs),
         ..MockNix::default()
     };
     assert!(run(&default_config(), &repo, &nix, &ui).is_ok());
@@ -652,13 +683,16 @@ fn run_rebuild_pipes_through_rom_when_configured() {
     let config = Config {
         rom: true,
         diff_full: false,
+        install_bootloader: false,
+        no_systemd_run: false,
+        continue_on_activation_failure: false,
 
         ..default_config()
     };
     let nix = MockNix {
-        rebuild: Box::new(move |_, _, _, rom| {
-            recorder.set(rom);
-            Ok(())
+        build: Box::new(move |_, _, options| {
+            recorder.set(options.rom);
+            Ok(String::from("/nix/store/hash-nixos-system-host"))
         }),
         ..MockNix::default()
     };
@@ -670,7 +704,7 @@ fn run_rebuild_pipes_through_rom_when_configured() {
 fn run_reports_failed_when_a_step_fails() {
     let log = Log::default();
     let nix = MockNix {
-        rebuild: Box::new(rebuild_errs),
+        build: Box::new(build_errs),
         ..MockNix::default()
     };
     assert!(run(&default_config(), &MockRepo::default(), &nix, &ok_ui(&log)).is_err());
@@ -734,7 +768,7 @@ fn run_rebuild_progress_error_propagates() {
 #[test]
 fn run_failed_progress_error_keeps_the_step_error() {
     let nix = MockNix {
-        rebuild: Box::new(rebuild_errs),
+        build: Box::new(build_errs),
         ..MockNix::default()
     };
     let ui = MockUi {
@@ -935,7 +969,7 @@ fn run_password_clear_progress_error_propagates() {
     };
     let ui = MockUi {
         progress: Box::new(|state, msg| {
-            if state == State::Working && msg.contains("Rebuilding") {
+            if state == State::Working && msg.contains("Activating") {
                 Err(Error::RebuildFailed)
             } else {
                 Ok(())
@@ -950,7 +984,7 @@ fn run_password_clear_progress_error_propagates() {
 fn run_password_prompt_failure_keeps_the_step_error() {
     let nix = MockNix {
         password_pending: Box::new(|| Ok(true)),
-        rebuild: Box::new(rebuild_errs),
+        activate: Box::new(|_, _| Err(Error::ActivateFailed)),
         ..MockNix::default()
     };
     let err = run(
@@ -959,8 +993,8 @@ fn run_password_prompt_failure_keeps_the_step_error() {
         &nix,
         &ok_ui(&Log::default()),
     )
-    .expect_err("rebuild failure must win");
-    assert_eq!(err.to_string(), "NixOS rebuild failed");
+    .expect_err("activation failure must win");
+    assert_eq!(err.to_string(), "Failed to activate the new generation");
 }
 
 #[test]
@@ -1102,9 +1136,155 @@ fn run_rebuild_title_error_propagates() {
 }
 
 #[test]
+fn run_reports_a_progress_error_while_activating() {
+    let ui = MockUi {
+        progress: Box::new(|state, msg| {
+            if state == State::Working && msg.contains("Activating") {
+                Err(Error::ActivateFailed)
+            } else {
+                Ok(())
+            }
+        }),
+        ..ok_ui(&Log::default())
+    };
+    assert!(run_ok(&default_config(), &ui).is_err());
+}
+
+#[test]
+fn run_reports_a_build_progress_error() {
+    let ui = MockUi {
+        progress: Box::new(|state, msg| {
+            if state == State::Working && msg.contains("Rebuilding") {
+                Err(Error::RebuildFailed)
+            } else {
+                Ok(())
+            }
+        }),
+        ..ok_ui(&Log::default())
+    };
+    assert!(run_ok(&default_config(), &ui).is_err());
+}
+
+#[test]
+fn run_reports_a_diff_output_error() {
+    let config = Config {
+        pipeline: Pipeline::Default {
+            update: false,
+            diff: true,
+        },
+        ..default_config()
+    };
+    let ui = MockUi {
+        output: Box::new(|_| Err(Error::DiffFailed)),
+        ..ok_ui(&Log::default())
+    };
+    assert!(run_ok(&config, &ui).is_err());
+}
+
+#[test]
+fn run_only_diff_reports_an_output_error() {
+    let config = Config {
+        pipeline: Pipeline::Only(vec![Step::Diff]),
+        ..default_config()
+    };
+    let ui = MockUi {
+        output: Box::new(|_| Err(Error::DiffFailed)),
+        ..ok_ui(&Log::default())
+    };
+    assert!(run_ok(&config, &ui).is_err());
+}
+
+#[test]
+fn run_reports_a_booted_anyway_output_error() {
+    let nix = MockNix {
+        activate: Box::new(|_, _| Ok(Activation::FailedButBooted)),
+        ..MockNix::default()
+    };
+    let ui = MockUi {
+        output: Box::new(|_| Err(Error::ActivateFailed)),
+        ..ok_ui(&Log::default())
+    };
+    assert!(run(&default_config(), &MockRepo::default(), &nix, &ui).is_err());
+}
+
+#[test]
+fn run_reports_a_diff_error() {
+    let config = Config {
+        pipeline: Pipeline::Default {
+            update: false,
+            diff: true,
+        },
+        ..default_config()
+    };
+    let nix = MockNix {
+        diff_system: Box::new(|_, _| Err(Error::DiffFailed)),
+        ..MockNix::default()
+    };
+    assert!(run(&config, &MockRepo::default(), &nix, &ok_ui(&Log::default())).is_err());
+}
+
+#[test]
+fn run_reports_an_activation_error() {
+    let nix = MockNix {
+        activate: Box::new(|_, _| Err(Error::ActivateFailed)),
+        ..MockNix::default()
+    };
+    assert!(
+        run(
+            &default_config(),
+            &MockRepo::default(),
+            &nix,
+            &ok_ui(&Log::default())
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn run_only_diff_propagates_a_diff_error() {
+    let config = Config {
+        pipeline: Pipeline::Only(vec![Step::Diff]),
+        ..default_config()
+    };
+    let nix = MockNix {
+        diff: Box::new(|| Err(Error::DiffFailed)),
+        ..MockNix::default()
+    };
+    assert!(run(&config, &MockRepo::default(), &nix, &ok_ui(&Log::default())).is_err());
+}
+
+#[test]
+fn run_reports_a_password_pending_error() {
+    let nix = MockNix {
+        password_pending: Box::new(|| Err(Error::PasswordFailed)),
+        ..MockNix::default()
+    };
+    assert!(
+        run(
+            &default_config(),
+            &MockRepo::default(),
+            &nix,
+            &ok_ui(&Log::default())
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn run_reports_when_activation_failed_but_the_generation_booted() {
+    let log = Log::default();
+    let nix = MockNix {
+        activate: Box::new(|_, _| Ok(Activation::FailedButBooted)),
+        ..MockNix::default()
+    };
+    run(&default_config(), &MockRepo::default(), &nix, &ok_ui(&log)).expect("booted anyway");
+    assert!(log.contains("bootloader anyway"));
+}
+
+#[test]
 fn run_rebuild_error_propagates() {
     let nix = MockNix {
-        rebuild: Box::new(rebuild_errs),
+        build: Box::new(build_errs),
         ..MockNix::default()
     };
     assert!(

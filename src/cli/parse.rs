@@ -175,6 +175,18 @@ fn parse_long<'a>(
             config.yes = true;
             Ok(0)
         }
+        "--install-bootloader" => {
+            config.install_bootloader = true;
+            Ok(0)
+        }
+        "--no-systemd-run" => {
+            config.no_systemd_run = true;
+            Ok(0)
+        }
+        "--continue-on-activation-failure" => {
+            config.continue_on_activation_failure = true;
+            Ok(0)
+        }
         "--dry-run" => {
             config.dry_run = true;
             Ok(0)

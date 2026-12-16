@@ -43,6 +43,9 @@ fn test_config() -> Config {
         dry_run: false,
         rom: true,
         diff_full: false,
+        install_bootloader: false,
+        no_systemd_run: false,
+        continue_on_activation_failure: false,
 
         jobs: None,
         cores: None,
@@ -256,6 +259,9 @@ fn print_config_renders_all_fields() {
         dry_run: false,
         rom: true,
         diff_full: false,
+        install_bootloader: false,
+        no_systemd_run: false,
+        continue_on_activation_failure: false,
 
         jobs: None,
         cores: None,

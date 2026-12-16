@@ -13,7 +13,7 @@
 </div>
 
 `rx` runs the whole NixOS update cycle from your dotfiles repo: pull, flake
-update, stage, `nixos-rebuild switch`, prune old generations, and show the
+update, stage, rebuild with `nix build` and `switch-to-configuration`, prune old generations, and show the
 closure diff. It is a single binary with the ROM build monitor linked in, a prompt before
 anything destructive, and a `--dry-run` that prints every command it would run
 (the released builds are static).
@@ -126,17 +126,18 @@ over `--update`/`--diff`, so the summary always matches what runs.
 | **Pull** | `git -C <repo> pull --ff-only` | default |
 | **Flake** | `nix flake update --flake <repo>`, or `--update-command` | `--update` / `--only flake` |
 | **Stage** | `git -C <repo> status --porcelain`, then `git add .` after a prompt | default |
-| **Rebuild** | `nixos-rebuild switch --log-format internal-json --flake <repo>#<host>` (ROM renders stderr) | default |
+| **Rebuild** | `nix build <flake>#nixosConfigurations.<host>.config.system.build.toplevel` (ROM renders stderr), then `switch-to-configuration test`, the system profile, and `boot` | default |
 | **Cleanup** | `nix-env --delete-generations +N`, then `nix store gc` | default |
 | **Diff** | closure diff of the two newest system generations, computed in-process with `dix` | `--diff` / `--only diff` |
 
 `--update-command` replaces the flake step with your own command (`tack update`,
 for example): it runs at the repository root, split on whitespace with no shell,
-and setting it enables the update step. The installed `nixos-rebuild` is probed
-with a read-only call
-(`--elevate=none list-generations`): the `-ng` rewrite runs as your user with
-`--elevate=sudo --no-reexec`, the classic script as `sudo … --fast`. Either way
-the self-rebuild re-exec is skipped.
+and setting it enables the update step.
+
+The rebuild runs as your user, and only the activation elevates. Activation
+happens inside a transient `systemd-run` unit (unless `--no-systemd-run`), which
+keeps a dropped session from killing it halfway; the bootloader step only sets
+`NIXOS_INSTALL_BOOTLOADER=1` when you pass `--install-bootloader`.
 
 ## Behaviour worth knowing
 
@@ -163,8 +164,9 @@ the self-rebuild re-exec is skipped.
 - **Colour** is decided per stream: `COLOR=true`/`COLOR=false` (or `--color=true|false`) override, and without them a stream is coloured only when it is a terminal.
 
 > [!TIP]
-> `--dry-run` executes nothing except the read-only `nixos-rebuild` probe. It
-> never calls `sudo`, so a preview cannot ask for a password or refresh a ticket.
+> `--dry-run` executes nothing: it echoes the build, the activation and the
+> profile step without calling `sudo`, so a preview cannot ask for a password or
+> refresh a ticket.
 
 ## Completions and man page
 

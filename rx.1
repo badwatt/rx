@@ -11,8 +11,10 @@ rx \- pull, stage, rebuild and clean up a NixOS system
 .B rx
 runs the NixOS update cycle against a dotfiles repository: it pulls the
 latest changes, optionally updates the flake inputs, stages the changes,
-rebuilds the system with \fBnixos-rebuild switch\fR, deletes old generations
-and optionally shows the closure diff.
+rebuilds the system: \fBnix build\fR produces the toplevel with ROM rendering the
+build log, then \fBswitch-to-configuration test\fR activates it, the system
+profile is pinned and the bootloader step runs. Old generations are deleted
+and the closure diff is optionally shown.
 .PP
 Every external command runs via argv (no shell), and each step fails fast:
 a failed pull, stage or rebuild aborts before the next step.
@@ -52,6 +54,18 @@ ones that only changed in amount or by a negligible size.
 .BR \-y ", " \-\-yes
 Assume yes for every prompt.
 .TP
+.B \-\-install\-bootloader
+Install the bootloader during the boot activation. Off by default, as in
+\fBnh\fR: a switch leaves the bootloader alone unless you ask.
+.TP
+.B \-\-no\-systemd\-run
+Run the activation directly instead of inside a transient \fBsystemd-run\fR
+unit. The unit is what keeps a dropped session from killing activation.
+.TP
+.B \-\-continue\-on\-activation\-failure
+Add the generation to the bootloader even when activation fails. Without it a
+failed activation aborts before the bootloader step.
+.TP
 .BI \-\-only " " \fISTEPS\fR
 Run only the listed comma-separated steps: \fBpull\fR, \fBflake\fR,
 \fBstage\fR, \fBrebuild\fR, \fBcleanup\fR, \fBdiff\fR. \fBupdate\fR is accepted
@@ -59,9 +73,8 @@ as an alias for \fBflake\fR. The list wins over \fB\-\-update\fR and
 \fB\-\-diff\fR.
 .TP
 .B \-\-dry\-run
-Print each command instead of executing it. The read-only capability probe of
-\fBnixos\-rebuild\fR still runs, so the preview shows the flavour actually
-installed. Nothing else is executed: \fBsudo\fR is never invoked and no
+Print each command instead of executing it. The build, the activation and the
+profile step are echoed; nothing runs, \fBsudo\fR is never invoked and no
 credentials are cached.
 .TP
 .BI \-\-rom= \fITRUE\fR|\fIFALSE\fR

@@ -69,6 +69,7 @@ _rx() {
     cur="${COMP_WORDS[COMP_CWORD]}"
     words="--repo --hostname --keep --jobs --cores --update \
 --update-command --diff --yes --only --dry-run --rom --color --completions \
+--install-bootloader --no-systemd-run --continue-on-activation-failure \
 --help --version \
 -r -n -k -j -c -u -d -y -h -v"
 
@@ -117,6 +118,9 @@ _rx() {
         '--rom=[render rebuild logs with the embedded ROM monitor]:bool:(true false)' \
         '--color=[color output]:bool:(true false)' \
         '--completions[print shell completions]:shell:(bash zsh fish)' \
+        '--install-bootloader[install the bootloader during activation]' \
+        '--no-systemd-run[activate without a transient systemd unit]' \
+        '--continue-on-activation-failure[add the generation even if activation fails]' \
         '(-h --help)'{-h,--help}'[print help]' \
         '(-v --version)'{-v,--version}'[print the version]'
 }
@@ -141,6 +145,9 @@ complete -c rx -l dry-run -d 'print commands without executing them'
 complete -c rx -l rom -d 'render rebuild logs with the embedded ROM monitor' -r -f -a "true false"
 complete -c rx -l color -d 'color output' -r -f -a "true false"
 complete -c rx -l completions -d 'print shell completions' -r -f -a "bash zsh fish"
+complete -c rx -l install-bootloader -d 'install the bootloader during activation'
+complete -c rx -l no-systemd-run -d 'activate without a transient systemd unit'
+complete -c rx -l continue-on-activation-failure -d 'add the generation even if activation fails'
 complete -c rx -s h -l help -d 'print help'
 complete -c rx -s v -l version -d 'print the version'
 "#;
@@ -184,7 +191,7 @@ mod tests {
     #[test]
     fn every_script_completes_the_binary_every_flag_and_every_step() {
         let flags = parser_long_flags();
-        assert_eq!(flags.len(), 16);
+        assert_eq!(flags.len(), 19);
         for shell in Shell::ALL {
             let script = shell.script();
             assert!(script.contains("rx"));
