@@ -417,6 +417,10 @@ mod tests {
 
     #[test]
     fn rollback_restores_the_profile_when_activation_fails() {
+        let dir = crate::system_update::adapters::nix::diff::tests::profiles_dir(
+            "rollback-restore",
+            &[1, 2],
+        );
         let calls = Rc::new(RefCell::new(Vec::new()));
         let seen = Rc::clone(&calls);
         let runner = StubRunner::new().with_run(move |cmd| {
@@ -424,7 +428,7 @@ mod tests {
             Ok(i32::from(cmd.iter().any(|arg| arg == "switch")))
         });
         assert!(
-            NixCli::new(&runner)
+            NixCli::with_profiles(&runner, dir)
                 .rollback("/nix/store/x-system", RebuildOptions::default())
                 .is_err()
         );
