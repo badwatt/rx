@@ -1,6 +1,7 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+use crate::domain::config::Rollback;
 use crate::domain::error::Error;
 
 /// The running system, which a rebuild replaces.
@@ -33,6 +34,33 @@ fn diff_paths(old: &Path, new: &Path, full: bool) -> Result<String, Error> {
         .map_err(|_| Error::DiffFailed)?;
     let report = dix::diff_store_snapshots(&old.snapshot, &new.snapshot);
     Ok(render(&old.path, &new.path, &report, full))
+}
+
+/// The store path a rollback targets: the previous generation, or `--rollback-to`.
+pub(super) fn rollback_target(dir: &Path, target: Rollback) -> Result<String, Error> {
+    let candidate = match target {
+        Rollback::Previous => {
+            let current = std::fs::read_link(dir.join("system")).map_err(Error::Io)?;
+            let current = current
+                .file_name()
+                .and_then(generation_number)
+                .ok_or(Error::RollbackFailed)?;
+            (1..current)
+                .rev()
+                .map(|number| dir.join(format!("system-{number}-link")))
+                .find(|candidate| candidate.exists())
+                .ok_or(Error::RollbackFailed)?
+        }
+        Rollback::To(number) => {
+            let candidate = dir.join(format!("system-{number}-link"));
+            if !candidate.exists() {
+                return Err(Error::RollbackFailed);
+            }
+            candidate
+        }
+        Rollback::No => return Err(Error::RollbackFailed),
+    };
+    Ok(candidate.to_string_lossy().into_owned())
 }
 
 /// The two newest `system-<n>-link` entries in `dir`, oldest first.
@@ -127,7 +155,10 @@ pub(super) mod tests {
     /// A profiles directory with the links `numbers`, pointing at the store.
     ///
     /// `system` points at the highest one, as NixOS keeps it.
-    pub(super) fn profiles_dir(name: &str, numbers: &[u32]) -> PathBuf {
+    pub(in crate::system_update::adapters::nix) fn profiles_dir(
+        name: &str,
+        numbers: &[u32],
+    ) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("rx-profiles-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("create temporary profiles directory");
@@ -253,6 +284,74 @@ pub(super) mod tests {
                 .to_string(),
             "Failed to compute closure diff"
         );
+    }
+
+    #[test]
+    fn rollback_target_previous_generation() {
+        let dir = profiles_dir("rollback-previous", &[1, 2, 3]);
+        assert_eq!(
+            rollback_target(&dir, Rollback::Previous).expect("previous generation"),
+            dir.join("system-2-link").to_string_lossy()
+        );
+    }
+
+    #[test]
+    fn rollback_target_explicit_generation() {
+        let dir = profiles_dir("rollback-explicit", &[1, 2, 3]);
+        assert_eq!(
+            rollback_target(&dir, Rollback::To(1)).expect("generation 1"),
+            dir.join("system-1-link").to_string_lossy()
+        );
+    }
+
+    #[test]
+    fn rollback_target_rejects_a_missing_generation() {
+        let dir = profiles_dir("rollback-missing", &[1]);
+        assert_eq!(
+            rollback_target(&dir, Rollback::To(9))
+                .expect_err("missing generation")
+                .to_string(),
+            "Failed to roll back the system"
+        );
+    }
+
+    #[test]
+    fn rollback_target_requires_a_generation_to_roll_back_to() {
+        let dir = profiles_dir("rollback-none", &[1, 2]);
+        assert_eq!(
+            rollback_target(&dir, Rollback::No)
+                .expect_err("no rollback requested")
+                .to_string(),
+            "Failed to roll back the system"
+        );
+    }
+
+    #[test]
+    fn rollback_target_requires_a_previous_generation() {
+        let dir = profiles_dir("rollback-first", &[1]);
+        assert_eq!(
+            rollback_target(&dir, Rollback::Previous)
+                .expect_err("the first generation has no previous one")
+                .to_string(),
+            "Failed to roll back the system"
+        );
+    }
+
+    #[test]
+    fn rollback_target_reports_a_missing_profile_link() {
+        let dir = std::env::temp_dir().join(format!("rx-rollback-broken-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create the profiles directory");
+        assert!(rollback_target(&dir, Rollback::Previous).is_err());
+    }
+
+    #[test]
+    fn rollback_target_rejects_a_profile_that_is_not_a_generation() {
+        let dir = profiles_dir("rollback-bogus", &[1]);
+        std::fs::remove_file(dir.join("system")).expect("drop the profile link");
+        std::os::unix::fs::symlink("system-1", dir.join("system"))
+            .expect("point at a non-generation name");
+        assert!(rollback_target(&dir, Rollback::Previous).is_err());
     }
 
     #[test]

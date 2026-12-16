@@ -3,7 +3,7 @@ use std::io::Write;
 use crate::cli::Intent;
 use crate::cli::completions::Shell;
 use crate::cli::defaults::{default_config, expand_tilde};
-use crate::domain::config::{Config, Step};
+use crate::domain::config::{Config, Rollback, Step};
 use crate::terminal::ansi;
 
 /// Which [`Config`] field a value flag targets.
@@ -28,7 +28,7 @@ fn write_parse_error(writer: &mut dyn Write, msg: &str) {
 /// Prints error messages directly to `writer` for invalid flags/arguments.
 pub(crate) fn parse(args: &[String], writer: &mut dyn Write) -> Intent {
     if args.len() <= 1 {
-        return Intent::Run(default_config());
+        return Intent::Run(Box::new(default_config()));
     }
 
     if let Some(intent) = word_intent(args) {
@@ -77,7 +77,7 @@ fn parse_flags(args: &[String], writer: &mut dyn Write) -> Intent {
         };
         i += 1 + consumed;
     }
-    Intent::Run(config)
+    Intent::Run(Box::new(config))
 }
 
 /// Parse a `--long` flag (or `--long=value`) at `args[i]`.
@@ -117,6 +117,16 @@ fn parse_long<'a>(
             config.set_update_command(parse_command(value, writer)?);
             // Configuring the command is a request to run that step.
             config.set_update(true);
+            return Ok(consumed);
+        }
+        "--rollback-to" => {
+            let (value, consumed) = long_value(name, inline, args, i, writer)?;
+            config.rollback = Rollback::To(parse_generation(value, writer)?);
+            return Ok(consumed);
+        }
+        "--keep-since" => {
+            let (value, consumed) = long_value(name, inline, args, i, writer)?;
+            config.keep_since = Some(parse_days(value, writer)?);
             return Ok(consumed);
         }
         "--rom" => {
@@ -164,6 +174,11 @@ fn parse_long<'a>(
         write_parse_error(writer, &format!("\"{name}\" flag does not take a value"));
         return Err(Intent::Invalid);
     }
+    parse_switch(name, config, writer)
+}
+
+/// Handle a flag that takes no value.
+fn parse_switch(name: &str, config: &mut Config, writer: &mut dyn Write) -> Result<usize, Intent> {
     match name {
         "--help" => Err(Intent::Help),
         "--version" => Err(Intent::Version),
@@ -185,6 +200,10 @@ fn parse_long<'a>(
         }
         "--continue-on-activation-failure" => {
             config.continue_on_activation_failure = true;
+            Ok(0)
+        }
+        "--rollback" => {
+            config.rollback = Rollback::Previous;
             Ok(0)
         }
         "--dry-run" => {
@@ -386,6 +405,40 @@ fn parse_command(value: &str, writer: &mut dyn Write) -> Result<Vec<String>, Int
         return Err(Intent::Invalid);
     }
     Ok(argv)
+}
+
+/// Parse a `--keep-since` age such as `30d`, in days.
+fn parse_days(value: &str, writer: &mut dyn Write) -> Result<u32, Intent> {
+    let Some(days) = value.strip_suffix('d') else {
+        write_parse_error(writer, &format!("Invalid age \"{value}\" (use <days>d)"));
+        return Err(Intent::Invalid);
+    };
+    match days.parse::<u32>() {
+        Ok(number) if number > 0 => Ok(number),
+        Ok(_) => {
+            write_parse_error(writer, "generations to keep by age must be > 0");
+            Err(Intent::Invalid)
+        }
+        Err(_) => {
+            write_parse_error(writer, &format!("Invalid age \"{value}\" (use <days>d)"));
+            Err(Intent::Invalid)
+        }
+    }
+}
+
+/// Parse a `--rollback-to` generation number, or report why it cannot be one.
+fn parse_generation(value: &str, writer: &mut dyn Write) -> Result<u64, Intent> {
+    match value.parse::<u64>() {
+        Ok(number) if number > 0 => Ok(number),
+        Ok(_) => {
+            write_parse_error(writer, "generation must be > 0");
+            Err(Intent::Invalid)
+        }
+        Err(_) => {
+            write_parse_error(writer, &format!("Invalid generation \"{value}\""));
+            Err(Intent::Invalid)
+        }
+    }
 }
 
 /// Parse a comma-separated `--only` step list, or report an unknown name.

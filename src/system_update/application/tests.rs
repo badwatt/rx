@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use super::*;
-use crate::domain::config::{Pipeline, RebuildOptions, Step};
+use crate::domain::config::{Pipeline, RebuildOptions, Rollback, Step};
 use crate::system_update::ports::nix::Activation;
 // ------------------------------------------------------------------
 // Named defaults (shared, so their branches merge across tests)
@@ -72,7 +72,31 @@ fn switched(_: &str, _: RebuildOptions) -> Result<Activation, Error> {
     clippy::unnecessary_wraps,
     reason = "mock must match the port trait signature"
 )]
+fn previous_generation(_: Rollback) -> Result<String, Error> {
+    Ok(String::from("/nix/store/hash-nixos-system-previous"))
+}
+
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "mock must match the port trait signature"
+)]
+fn rolled_back(_: &str, _: RebuildOptions) -> Result<(), Error> {
+    Ok(())
+}
+
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "mock must match the port trait signature"
+)]
 fn ok_prune(_: u8) -> Result<(), Error> {
+    Ok(())
+}
+
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "mock must match the port trait signature"
+)]
+fn ok_prune_older(_: u32) -> Result<(), Error> {
     Ok(())
 }
 
@@ -149,9 +173,12 @@ impl Default for MockRepo {
 type BuildFn = Box<dyn Fn(&str, &str, RebuildOptions) -> Result<String, Error>>;
 type DiffSystemFn = Box<dyn Fn(&str, bool) -> Result<String, Error>>;
 type ActivateFn = Box<dyn Fn(&str, RebuildOptions) -> Result<Activation, Error>>;
+type TargetFn = Box<dyn Fn(Rollback) -> Result<String, Error>>;
+type RollbackFn = Box<dyn Fn(&str, RebuildOptions) -> Result<(), Error>>;
 type PendingFn = Box<dyn Fn() -> Result<bool, Error>>;
 type RefreshFn = Box<dyn Fn() -> Result<(), Error>>;
 type PruneFn = Box<dyn Fn(u8) -> Result<(), Error>>;
+type PruneOlderFn = Box<dyn Fn(u32) -> Result<(), Error>>;
 type GcFn = Box<dyn Fn() -> Result<(), Error>>;
 type DiffFn = Box<dyn Fn() -> Result<String, Error>>;
 
@@ -160,9 +187,12 @@ struct MockNix {
     build: BuildFn,
     diff_system: DiffSystemFn,
     activate: ActivateFn,
+    rollback_target: TargetFn,
+    rollback: RollbackFn,
     password_pending: PendingFn,
     refresh_credentials: RefreshFn,
     prune: PruneFn,
+    prune_older: PruneOlderFn,
     gc: GcFn,
     diff: DiffFn,
 }
@@ -185,6 +215,12 @@ impl Nix for MockNix {
     fn activate(&self, toplevel: &str, options: RebuildOptions) -> Result<Activation, Error> {
         (self.activate)(toplevel, options)
     }
+    fn rollback_target(&self, target: Rollback) -> Result<String, Error> {
+        (self.rollback_target)(target)
+    }
+    fn rollback(&self, generation: &str, options: RebuildOptions) -> Result<(), Error> {
+        (self.rollback)(generation, options)
+    }
     fn password_pending(&self) -> Result<bool, Error> {
         (self.password_pending)()
     }
@@ -193,6 +229,9 @@ impl Nix for MockNix {
     }
     fn prune(&self, keep: u8) -> Result<(), Error> {
         (self.prune)(keep)
+    }
+    fn prune_older(&self, days: u32) -> Result<(), Error> {
+        (self.prune_older)(days)
     }
     fn collect_garbage(&self) -> Result<(), Error> {
         (self.gc)()
@@ -209,9 +248,12 @@ impl Default for MockNix {
             build: Box::new(ok_build),
             diff_system: Box::new(ok_diff),
             activate: Box::new(switched),
+            rollback_target: Box::new(previous_generation),
+            rollback: Box::new(rolled_back),
             password_pending: Box::new(no_password_pending),
             refresh_credentials: Box::new(ok_gc),
             prune: Box::new(ok_prune),
+            prune_older: Box::new(ok_prune_older),
             gc: Box::new(ok_gc),
             diff: Box::new(no_diff),
         }
@@ -292,6 +334,8 @@ fn default_config() -> Config {
         install_bootloader: false,
         no_systemd_run: false,
         continue_on_activation_failure: false,
+        keep_since: None,
+        rollback: Rollback::No,
 
         jobs: None,
         cores: None,
@@ -686,6 +730,8 @@ fn run_rebuild_pipes_through_rom_when_configured() {
         install_bootloader: false,
         no_systemd_run: false,
         continue_on_activation_failure: false,
+        keep_since: None,
+        rollback: Rollback::No,
 
         ..default_config()
     };
@@ -1148,6 +1194,162 @@ fn run_reports_a_progress_error_while_activating() {
         ..ok_ui(&Log::default())
     };
     assert!(run_ok(&default_config(), &ui).is_err());
+}
+
+#[test]
+fn run_rollback_rolls_back_instead_of_updating() {
+    let log = Log::default();
+    let config = Config {
+        rollback: Rollback::Previous,
+        ..default_config()
+    };
+    run(
+        &config,
+        &MockRepo::default(),
+        &MockNix::default(),
+        &ok_ui(&log),
+    )
+    .expect("rollback");
+    assert!(log.contains("NixOS Rollback"));
+    assert!(!log.contains("Git Pull"));
+}
+
+#[test]
+fn run_rollback_prints_the_diff() {
+    let log = Log::default();
+    let config = Config {
+        rollback: Rollback::To(41),
+        pipeline: Pipeline::Default {
+            update: false,
+            diff: true,
+        },
+        ..default_config()
+    };
+    run(
+        &config,
+        &MockRepo::default(),
+        &MockNix::default(),
+        &ok_ui(&log),
+    )
+    .expect("rollback");
+    assert!(log.contains("<<< a"));
+}
+
+#[test]
+fn run_rollback_propagates_the_target_error() {
+    let nix = MockNix {
+        rollback_target: Box::new(|_| Err(Error::RollbackFailed)),
+        ..MockNix::default()
+    };
+    let config = Config {
+        rollback: Rollback::Previous,
+        ..default_config()
+    };
+    assert!(run(&config, &MockRepo::default(), &nix, &ok_ui(&Log::default())).is_err());
+}
+
+#[test]
+fn run_rollback_propagates_the_rollback_error() {
+    let nix = MockNix {
+        rollback: Box::new(|_, _| Err(Error::RollbackFailed)),
+        ..MockNix::default()
+    };
+    let config = Config {
+        rollback: Rollback::Previous,
+        ..default_config()
+    };
+    assert!(run(&config, &MockRepo::default(), &nix, &ok_ui(&Log::default())).is_err());
+}
+
+#[test]
+fn run_rollback_reports_a_diff_error() {
+    let config = Config {
+        rollback: Rollback::Previous,
+        pipeline: Pipeline::Default {
+            update: false,
+            diff: true,
+        },
+        ..default_config()
+    };
+    let nix = MockNix {
+        diff_system: Box::new(|_, _| Err(Error::DiffFailed)),
+        ..MockNix::default()
+    };
+    assert!(run(&config, &MockRepo::default(), &nix, &ok_ui(&Log::default())).is_err());
+}
+
+#[test]
+fn run_rollback_reports_a_progress_error() {
+    let config = Config {
+        rollback: Rollback::Previous,
+        ..default_config()
+    };
+    assert!(run_ok(&config, &title_fails_on("NixOS Rollback")).is_err());
+}
+
+#[test]
+fn run_rollback_reports_an_output_error() {
+    let config = Config {
+        rollback: Rollback::Previous,
+        pipeline: Pipeline::Default {
+            update: false,
+            diff: true,
+        },
+        ..default_config()
+    };
+    let ui = MockUi {
+        output: Box::new(|_| Err(Error::DiffFailed)),
+        ..ok_ui(&Log::default())
+    };
+    assert!(run_ok(&config, &ui).is_err());
+}
+
+#[test]
+fn run_cleanup_prunes_by_age_when_configured() {
+    let log = Log::default();
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&calls);
+    let config = Config {
+        keep_since: Some(30),
+        ..default_config()
+    };
+    let nix = MockNix {
+        prune_older: Box::new(move |days| {
+            seen.borrow_mut().push(days);
+            Ok(())
+        }),
+        ..MockNix::default()
+    };
+    run(&config, &MockRepo::default(), &nix, &ok_ui(&log)).expect("cleanup");
+    assert_eq!(*calls.borrow(), vec![30]);
+}
+
+#[test]
+fn run_cleanup_keeps_by_age_with_the_default_port() {
+    let config = Config {
+        keep_since: Some(7),
+        ..default_config()
+    };
+    run(
+        &config,
+        &MockRepo::default(),
+        &MockNix::default(),
+        &ok_ui(&Log::default()),
+    )
+    .expect("cleanup");
+}
+
+#[test]
+fn run_cleanup_reports_a_prune_by_age_error() {
+    let config = Config {
+        keep_since: Some(30),
+        ..default_config()
+    };
+    let nix = MockNix {
+        prune_older: Box::new(|_| Err(Error::CleanupFailed)),
+        ..MockNix::default()
+    };
+    assert!(run(&config, &MockRepo::default(), &nix, &ok_ui(&Log::default())).is_err());
 }
 
 #[test]

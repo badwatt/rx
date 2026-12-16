@@ -101,7 +101,13 @@ rx --rom=false       # rebuild without ROM
 | `--cores`       | `-c`  | Cap `nix --cores` for the rebuild                 | unset         |
 | `--update`      | `-u`  | Run `nix flake update` before staging             | `false`       |
 | `--update-command` |    | Replace `nix flake update` (runs at the repo root) | —           |
-| `--diff`        | `-d`  | Show the closure diff after the rebuild           | `false`       |
+| `--diff`        | `-d`  | Show the closure diff (`=full` for every package) | `false`       |
+| `--install-bootloader` | | Install the bootloader during activation     | `false`       |
+| `--no-systemd-run` |    | Activate without a transient systemd unit        | `false`       |
+| `--continue-on-activation-failure` | | Boot the generation even if activation fails | `false` |
+| `--keep-since`  |       | Also delete generations older than `<days>d`       | —             |
+| `--rollback`    |       | Switch back to the previous generation           | —             |
+| `--rollback-to` |       | Switch back to generation `N`                    | —             |
 | `--yes`         | `-y`  | Assume yes for every prompt                       | `false`       |
 | `--only`        |       | Run only the listed steps                         | default steps |
 | `--dry-run`     |       | Print commands instead of executing them          | `false`       |
@@ -127,6 +133,7 @@ over `--update`/`--diff`, so the summary always matches what runs.
 | **Flake** | `nix flake update --flake <repo>`, or `--update-command` | `--update` / `--only flake` |
 | **Stage** | `git -C <repo> status --porcelain`, then `git add .` after a prompt | default |
 | **Rebuild** | `nix build <flake>#nixosConfigurations.<host>.config.system.build.toplevel` (ROM renders stderr), then `switch-to-configuration test`, the system profile, and `boot` | default |
+| **Rollback** | `ln -sfn <generation> /nix/var/nix/profiles/system` + `switch-to-configuration switch` (the profile link is restored if activation fails) | `--rollback` / `--rollback-to N` |
 | **Cleanup** | `nix-env --delete-generations +N`, then `nix store gc` | default |
 | **Diff** | closure diff of the two newest system generations, computed in-process with `dix` | `--diff` / `--only diff` |
 

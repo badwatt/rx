@@ -31,6 +31,11 @@ detected from \fB/proc/sys/kernel/hostname\fR, \fB$HOSTNAME\fR or the
 .BR \-k ", " \-\-keep " " \fIN\fR
 Generations to keep during cleanup (1\-255). Default: \fB10\fR.
 .TP
+.BI \-\-keep\-since " " \fIDAYS\fR
+Also delete generations older than \fIDAYS\fRd, for example
+\fB\-\-keep\-since 30d\fR. The age never overrides \fB\-\-keep\fR: the newest
+\fIN\fR generations stay.
+.TP
 .BR \-j ", " \-\-jobs " " \fIN\fR
 Cap \fBnix\fR \fB\-\-max\-jobs\fR for the rebuild (1\-65535).
 .TP
@@ -65,6 +70,14 @@ unit. The unit is what keeps a dropped session from killing activation.
 .B \-\-continue\-on\-activation\-failure
 Add the generation to the bootloader even when activation fails. Without it a
 failed activation aborts before the bootloader step.
+.TP
+.B \-\-rollback
+Switch back to the previous generation and skip the update pipeline: nothing is
+pulled, staged or rebuilt. The profile is repointed and activated, and put back
+if the activation fails.
+.TP
+.BI \-\-rollback\-to " " \fIN\fR
+Switch back to generation \fIN\fR instead of the previous one.
 .TP
 .BI \-\-only " " \fISTEPS\fR
 Run only the listed comma-separated steps: \fBpull\fR, \fBflake\fR,

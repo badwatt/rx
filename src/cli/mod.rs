@@ -19,6 +19,6 @@ pub(crate) enum Intent {
     Help,
     Version,
     Completions(Shell),
-    Run(Config),
+    Run(Box<Config>),
     Invalid,
 }

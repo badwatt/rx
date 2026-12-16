@@ -14,6 +14,9 @@ pub(crate) fn run(config: &Config, nix: &dyn Nix, ui: &dyn UserIo) -> Result<(),
         "Cleaning up old generations",
         &mut || {
             nix.prune(config.keep)?;
+            if let Some(days) = config.keep_since() {
+                nix.prune_older(days)?;
+            }
             nix.collect_garbage()
         },
     )
